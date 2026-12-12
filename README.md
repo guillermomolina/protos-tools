@@ -75,6 +75,8 @@ changes before starting implementation.
 
 ## License
 
-The intended licensing model for this repository is the Adaptive Public
-License 1.0. The repository-specific license declaration is pending completion
-by the owner; until it is published, no license grant should be assumed.
+Protos Tools is licensed under the Adaptive Public License 1.0
+(APL-1.0), an OSI-approved open-source license.
+
+The complete repository-specific license, including its selected
+adaptive terms, is available in [LICENSE.TXT](LICENSE.TXT).

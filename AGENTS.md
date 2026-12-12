@@ -188,12 +188,43 @@ Do not invent alternative owner names or namespace spellings.
 
 ## Licensing
 
-The intended license family is Adaptive Public License 1.0.
+Protos Tools is licensed under the Adaptive Public License 1.0
+(APL-1.0). LICENSE.TXT is the authoritative license text.
 
-The owner must complete and approve the repository-specific license and exact
-source notice before production source is introduced.
+Every new Protos-owned source file must begin with the exact Part 5
+license notice, using the appropriate comment syntax.
 
-Do not copy a generic SPDX notice as a substitute for the applicable full
-notice.
+For modified Protos-owned source files, verify that the notice remains
+present and matches LICENSE.TXT.
 
-Do not alter third-party license notices.
+Line wrapping and comment prefixes may differ, but the notice text
+must not be shortened, paraphrased or replaced by an SPDX identifier.
+
+The required notice is:
+
+```text
+THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+"LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+OBTAINED AT THE FOLLOWING WEB SITE:
+https://github.com/guillermomolina/protos-tools
+
+Software distributed under the License is distributed on an "AS IS" basis,
+WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+the specific language governing rights and limitations under the License.
+```
+
+Do not automatically apply this notice to generated files, vendored
+files, third-party code, dependencies or imported fixtures.
+
+Preserve third-party copyright and license notices.
+
+Distributed application artifacts must include LICENSE.TXT.
+
+Check license compliance before completing any source-code change.

@@ -29,6 +29,7 @@ jobs:
           missing=0
           for file in \
             README.md \
+            LICENSE.TXT \
             AGENTS.md \
             CONTRIBUTING.md \
             .gitignore \

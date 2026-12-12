@@ -39,6 +39,14 @@ corresponding commands and procedures will be documented when they exist.
 - Disclose material AI assistance in the Pull Request description. Prompt
   transcripts and AI-generated percentages are not required.
 
+## Licensing
+
+Protos Tools is licensed under the Adaptive Public License 1.0
+(APL-1.0). See [LICENSE.TXT](LICENSE.TXT).
+
+Apply the source-code license notice requirements in AGENTS.md.
+Preserve all applicable third-party copyright and license notices.
+
 ## Commit messages
 
 Use concise English single-line commit messages.
