@@ -1,0 +1,15 @@
+# Local validation output
+/target/
+/results/local/
+
+# Python cache files, should diagnostic utilities be added later
+__pycache__/
+*.py[cod]
+
+# Common editor swap and backup files
+*.swp
+*.swo
+*~
+
+# Local operating-system metadata
+.DS_Store

@@ -1,0 +1,72 @@
+name: Repository checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repository-hygiene:
+    name: repository-hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verify required files
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for file in \
+            README.md \
+            AGENTS.md \
+            CONTRIBUTING.md \
+            .gitignore \
+            .gitattributes \
+            .editorconfig \
+            .github/pull_request_template.md
+          do
+            if [ ! -f "$file" ]; then
+              echo "::error file=$file::Required file is missing: $file"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Check whitespace errors
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "Checking pull request change $PR_BASE_SHA...$PR_HEAD_SHA"
+            git diff --check "$PR_BASE_SHA...$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ "$PUSH_BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              empty_tree="$(git hash-object -w -t tree /dev/null)"
+              git diff --check "$empty_tree" HEAD
+            else
+              git diff --check "$PUSH_BEFORE_SHA" HEAD
+            fi
+          elif git rev-parse --verify --quiet HEAD^ > /dev/null; then
+            echo "Checking HEAD against its preceding commit"
+            git diff --check HEAD^ HEAD
+          else
+            echo "First commit: checking it against the empty tree"
+            empty_tree="$(git hash-object -w -t tree /dev/null)"
+            git diff --check "$empty_tree" HEAD
+          fi
