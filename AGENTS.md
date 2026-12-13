@@ -5,7 +5,12 @@ in `guillermomolina/protos-tools`.
 
 ## Project purpose
 
-Protos Tools contains ordinary standalone applications written in Protos.
+Protos Tools contains official ordinary standalone applications written in
+Protos, with development and release lifecycles independent of the
+Protos toolchain.
+
+Protos must not depend on this repository. Applications use documented
+public Protos contracts and ordinary application execution mechanisms.
 
 It is not a second language implementation, runtime, Standard Library,
 package manager or privileged extension mechanism.
@@ -147,11 +152,27 @@ Do not silently invent missing semantics.
 
 Existing approved Protos public contracts remain authoritative.
 
-D294's application-specific reconsideration (application distribution,
-launch, capability provisioning and governance) is still open.
+D294-C1-R5 and D294-C1-R5-R1 select an independent ordinary package
+for the standalone source Editor, using the existing public
+\`protos run Main\` execution route from its package root.
 
-Do not implement an editor executable, package installer, application launcher
-or authority-provisioning mechanism before the relevant decision is ratified.
+The selected Editor distribution contains a matching package.toml and
+protos.lock, application sources, licensing material and an identified
+compatible Protos distribution.
+
+Host options precede the application entry. Application arguments follow
+the entry and are consumed through process.args(). Application arguments
+cannot grant or assert host authority.
+
+The Editor must not introduce a bundled command, privileged bootstrap,
+custom application launcher, package installer or private runtime path.
+
+Editor implementation remains subject to TOOL019 and delivery of its
+upstream prerequisites. D296 owns general standalone filesystem
+publication assurance. D297 owns general cooperative interruption.
+
+Do not implement missing upstream mechanisms inside this repository.
+Do not treat their design selection alone as implementation delivery.
 
 The File Manager and Viewer are proposals, not approved implementation
 contracts.
