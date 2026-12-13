@@ -20,7 +20,7 @@ the public Protos language and Standard Library.
 
 | Application | Description | Status |
 | --- | --- | --- |
-| Editor | Standalone terminal source and text editor | Planned; application distribution design pending |
+| Editor | Standalone terminal source and text editor | Distribution design selected; implementation prerequisites pending |
 | File Manager | Dual-pane terminal file manager inspired by Midnight Commander | Proposed |
 | Viewer | Standalone text and binary file viewer | Proposed |
 
@@ -44,8 +44,12 @@ This boundary is strict:
 - Applications do not duplicate Standard Library facilities; missing
   capabilities are addressed in the Protos repository.
 - Applications have an independent development and release lifecycle.
-- Application-specific packaging, distribution and installation remain pending
-  design decisions.
+- The selected Editor uses ordinary Protos package execution.
+- Initial Editor distribution is an independently versioned source package
+  with matching manifest and lockfile and an identified compatible Protos
+  distribution.
+- A global installer, dedicated launcher or package registry is not required
+  by the selected Editor architecture.
 
 The intended future layout places each application under its own directory,
 such as `applications/editor/`. These directories will be created only when
@@ -57,15 +61,38 @@ All application functionality is implemented in Protos, using only documented
 public Protos contracts. Repository-local rules for contributors and coding
 agents are defined in [AGENTS.md](AGENTS.md).
 
-There are currently no build, installation or launch instructions, because no
-application has been implemented and the application distribution design is
-still open.
+## Selected Editor execution model
+
+The Editor distribution and launch model is recorded in
+[D294-C1-R5-R1](https://github.com/guillermomolina/protos-project-docs/blob/c5f775f40096c581814c55bae01a5f7fad726a52/docs/project/decisions/tooling/D294_C1_R5_R1_STANDALONE_EDITOR_DISTRIBUTION_SELECTED_2026_12_12.md).
+
+The selected execution entry is `protos run Main`, from the application's
+own package root. Runtime options precede the entry and application
+arguments follow it. All required host capabilities must be granted
+explicitly through supported public mechanisms.
+
+This describes the selected architecture, not an available executable.
+There are currently no installation or runnable application instructions
+because the Editor has not yet been implemented.
 
 ## Project status
 
-The repository is in its initial setup phase. It currently contains project
-documentation and repository hygiene checks only. Application implementation
-will begin once the relevant design decisions are approved.
+The repository currently contains project documentation and repository
+hygiene checks only.
+
+The Editor implementation is tracked by
+[TOOL019](https://github.com/guillermomolina/protos/issues/1465).
+Its remaining prerequisites include:
+
+- [D294](https://github.com/guillermomolina/protos/issues/1462):
+  completion of distribution and governance reconciliation.
+- [D296](https://github.com/guillermomolina/protos/issues/1487):
+  general standalone filesystem publication assurance and its implementation.
+- [D297](https://github.com/guillermomolina/protos/issues/1488):
+  general cooperative application interruption and its implementation.
+
+The File Manager and Viewer remain proposals, not approved implementation
+contracts.
 
 ## Contributing
 
