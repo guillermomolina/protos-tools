@@ -66,7 +66,7 @@ agents are defined in [AGENTS.md](AGENTS.md).
 The Editor distribution and launch model is recorded in
 [D294-C1-R5-R1](https://github.com/guillermomolina/protos-project-docs/blob/c5f775f40096c581814c55bae01a5f7fad726a52/docs/project/decisions/tooling/D294_C1_R5_R1_STANDALONE_EDITOR_DISTRIBUTION_SELECTED_2026_12_12.md).
 
-The selected execution entry is \`protos run Main\`, from the application's
+The selected execution entry is `protos run Main`, from the application's
 own package root. Runtime options precede the entry and application
 arguments follow it. All required host capabilities must be granted
 explicitly through supported public mechanisms.

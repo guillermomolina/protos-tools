@@ -154,7 +154,7 @@ Existing approved Protos public contracts remain authoritative.
 
 D294-C1-R5 and D294-C1-R5-R1 select an independent ordinary package
 for the standalone source Editor, using the existing public
-\`protos run Main\` execution route from its package root.
+`protos run Main` execution route from its package root.
 
 The selected Editor distribution contains a matching package.toml and
 protos.lock, application sources, licensing material and an identified
