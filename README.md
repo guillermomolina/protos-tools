@@ -86,12 +86,21 @@ selects a focal scenario; `make check-all` always selects all scenarios.
 ## Selected Editor execution model
 
 The Editor distribution and launch model is recorded in
-[D294-C1-R5-R1](https://github.com/guillermomolina/protos-project-docs/blob/c5f775f40096c581814c55bae01a5f7fad726a52/docs/project/decisions/tooling/D294_C1_R5_R1_STANDALONE_EDITOR_DISTRIBUTION_SELECTED_2026_12_12.md).
+[D294-C1-R5-R1](https://github.com/guillermomolina/protos-project-docs/blob/8819859b136548e0b4b777b448205d8548b72818/docs/project/decisions/tooling/D294_C1_R5_R1_STANDALONE_EDITOR_DISTRIBUTION_SELECTED_2026_12_12.md).
 
 The selected execution entry is `protos run Main`, from the application's
 own package root. Runtime options precede the entry and application
 arguments follow it. All required host capabilities must be granted
 explicitly through supported public mechanisms.
+
+Launch ProtosEdit from the repository root:
+
+    bin/pedit
+    bin/pedit README.md
+    bin/pedit --help
+
+Add the repository's bin directory to PATH to use pedit from any
+working directory.
 
 Installation, launch commands, authority, limits and validation are
 documented in [applications/editor/README.md](applications/editor/README.md).

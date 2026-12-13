@@ -25,8 +25,9 @@ this directory and uses only documented public Protos contracts:
 | `std:clipboard` | Optional Wayland System Copy/Paste |
 | `Encoding.UTF8` | Strict UTF-8 decoding and encoding |
 
-There is no Java, no native code, no launcher, no installer and no private
-runtime path. The package contains:
+There is no application Java or native code, no installer and no private
+runtime path. The repository provides the ordinary shell entry point
+`bin/pedit`. The package contains:
 
 ```text
 package.toml        manifest (id protosedit)
@@ -59,10 +60,32 @@ certify runtime capabilities.
 
 There is no installer. Obtain this source tree (for example by cloning
 [guillermomolina/protos-tools](https://github.com/guillermomolina/protos-tools))
-and run the Editor from `applications/editor`, the package root. The `protos`
-launcher must be on your `PATH` or given by its path.
+and use `bin/pedit` from the repository root. The default Native
+runtime is `$HOME/.local/bin/protos`; override it with PROTOS.
 
 ## Running
+
+From the repository root:
+
+    bin/pedit
+    bin/pedit README.md
+    bin/pedit --help
+
+For use from any directory, add the repository's bin directory to PATH.
+
+The script grants access to the requested document's parent directory,
+or the current directory when no document is supplied. It requests
+reinforced Filesystem access, Entropy and the required terminal libraries.
+
+The launcher asserts the ordinary-access profile on behalf of its
+operator. Use it only when the conditions described under Safe saving
+are satisfied.
+
+When WAYLAND_DISPLAY is set, the host script supplies the session socket
+and seat0 explicitly. The application itself does not discover clipboard
+authority from the environment.
+
+### Direct execution
 
 Every command below runs from `applications/editor`. Host options precede
 `Main`; Editor arguments follow it.
