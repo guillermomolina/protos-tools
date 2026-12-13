@@ -184,7 +184,11 @@ Prefer complete focal validation for the affected behavior.
 Perform final integrated validation before publication when executable
 applications exist.
 
-Validate actual application behavior on JVM and Native distributions.
+Validate actual application behavior exclusively on Native distributions.
+
+The main Protos repository owns JVM/Native runtime compatibility validation.
+Protos Tools has no JVM application acceptance path. Use the repository
+Makefile; final integrated validation is `make check-all`.
 
 Use real PTY acceptance for terminal behavior, restoration, interaction and
 interruption where appropriate.

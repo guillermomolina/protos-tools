@@ -1,0 +1,496 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/guillermomolina/protos-tools
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+//! Composition of the ProtosEdit: argument validation, initial document,
+//! explicit acquisition of one Screen and an optional Clipboard, one event
+//! loop with at most one logical modal interaction, and ordered release.
+//!
+//! This module is the application's own composition, exported so that Main
+//! and the package tests reach it with `self:Application`. It is not a
+//! general library or a stable third-party API.
+
+Screen: import("std:terminal/screen")
+Clipboard: import("std:clipboard")
+Arrays: import("std:collections/array")
+Arguments: import("./Arguments.protos")
+Document: import("./Document.protos")
+Persistence: import("./Persistence.protos")
+Commands: import("./Commands.protos")
+Presentation: import("./Presentation.protos")
+
+// ---- Interaction --------------------------------------------------------
+
+/// Fresh interaction state: the mode ("edit", "menu", "prompt", "confirm"),
+/// the published event target and geometry, and the per-mode records.
+interaction: () => {
+    {
+        mode: "edit"
+        menuIndex: 0
+        prompt: null
+        confirm: null
+        target: null
+        view: null
+        viewEditor: null
+        size: null
+        stale: true
+    }
+}
+
+// Opens a prompt; the document keeps no focus while it is active.
+ask: (screen, ui, title, action, initial: "", data: null) => {
+    ui.prompt = Presentation.prompt(screen, title, action, initial: initial)
+    ui.prompt.data = data
+    ui.mode = "prompt"
+    ui
+}
+
+// Returns the focus to the document.
+release: (ui) => {
+    ui.mode = "edit"
+    ui.prompt = null
+    ui.confirm = null
+    ui
+}
+
+// Opens a confirmation; it takes the focus once a frame has drawn it.
+confirm: (ui, record) => {
+    ui.confirm = record
+    ui.mode = "confirm"
+    ui
+}
+
+// Searches for the last query and reports the result.
+findNext: (app) => {
+    found: Commands.find(app.session.editor, app.lastQuery)
+    if(found) {
+        Document.report(app.session, "Found")
+    } else {
+        Document.report(app.session, "Not found: the selection is unchanged")
+    }
+    found
+}
+
+// Runs one command whose confirmation, if any, is already settled.
+perform: (screen, app, ui, id) => {
+    release(ui)
+    session: app.session
+    if(id == "new") { Commands.newDocument(app) }
+    if(id == "open") { ask(screen, ui, "Open file", "open") }
+    if(id == "reload") { Commands.reload(app) }
+    if(id == "quit") { app.running = false }
+    if(id == "save") {
+        if(Commands.save(app) == "needsName") {
+            ask(screen, ui, "Save as", "saveAs")
+        } else {
+            if(app.session.conflict) { confirm(ui, Presentation.conflict(screen)) }
+        }
+    }
+    if(id == "saveAs") {
+        initial: ""
+        if(session.path !== null) { initial = Persistence.pathText(session.path) }
+        ask(screen, ui, "Save as", "saveAs", initial: initial)
+    }
+    if(id == "find") {
+        initial: ""
+        if(app.lastQuery !== null) { initial = app.lastQuery }
+        ask(screen, ui, "Find", "find", initial: initial)
+    }
+    if(id == "findNext") { findNext(app) }
+    if(id == "replace") { ask(screen, ui, "Replace: find", "replaceFind") }
+    if(id == "gotoLine") { ask(screen, ui, "Go to line", "gotoLine") }
+    if(id == "mark") { Commands.toggleMark(session) }
+    if(id == "copy") { Commands.copy(session) }
+    if(id == "cut") { Commands.cut(session) }
+    if(id == "paste") { Commands.paste(session) }
+    if(id == "undo") { Commands.undo(session) }
+    if(id == "redo") { Commands.redo(session) }
+    if(id == "systemCopy") { Commands.systemCopy(session, app.clipboard) }
+    if(id == "systemPaste") { Commands.systemPaste(session, app.clipboard) }
+    ui
+}
+
+// Activates a menu command: unavailable commands do nothing, destructive
+// commands on a dirty document first require a visible confirmation.
+activate: (screen, app, ui, id) => {
+    if(!Commands.available(app, id)) {
+        Document.report(app.session, Commands.label(app, id) + " is unavailable")
+    } else {
+        if(Commands.destructive(id) && Document.dirty(app.session)) {
+            confirm(ui, Presentation.unsaved(screen, id, Commands.available(app, "save")))
+        } else {
+            perform(screen, app, ui, id)
+        }
+    }
+    ui
+}
+
+// Settles a confirmation choice after the widget handle() has returned.
+// A failed or unavailable save never authorizes the destructive command.
+settle: (screen, app, ui, choice) => {
+    then: ui.confirm.then
+    if(choice == "cancel") {
+        release(ui)
+        Document.report(app.session, "Cancelled")
+    }
+    if(choice == "discard") { perform(screen, app, ui, then) }
+    if(choice == "save") {
+        release(ui)
+        if(!Commands.available(app, "save")) {
+            Document.report(app.session, "Save is unavailable; nothing was discarded")
+        } else {
+            if(app.session.path === null) {
+                ask(screen, ui, "Save as", "saveAs", data: then)
+            } else {
+                if(Commands.save(app) == true) {
+                    perform(screen, app, ui, then)
+                } else {
+                    if(app.session.conflict) { confirm(ui, Presentation.conflict(screen)) }
+                }
+            }
+        }
+    }
+    if(choice == "reload") {
+        release(ui)
+        activate(screen, app, ui, "reload")
+    }
+    if(choice == "saveAs") { perform(screen, app, ui, "saveAs") }
+    ui
+}
+
+// Confirms the active prompt with its exact text.
+answer: (screen, app, ui) => {
+    prompt: ui.prompt
+    text: prompt.editor.text()
+    action: prompt.action
+    release(ui)
+    session: app.session
+    if((action == "open") || (action == "saveAs")) {
+        path: Commands.promptPath(text)
+        if(path === null) {
+            Document.report(session, "Not a portable relative path: nothing was changed")
+        } else {
+            if(action == "open") { Commands.openDocument(app, path) }
+            if(action == "saveAs") {
+                if(Commands.saveAs(app, path) && (prompt.data !== null)) {
+                    perform(screen, app, ui, prompt.data)
+                }
+            }
+        }
+    }
+    if((action == "find") || (action == "replaceFind")) {
+        if(text.size() == 0) {
+            Document.report(session, "The search text is empty")
+        } else {
+            app.lastQuery = text
+            if(findNext(app) && (action == "replaceFind")) {
+                ask(screen, ui, "Replace with", "replaceWith")
+            }
+        }
+    }
+    if(action == "replaceWith") {
+        outcome: Commands.replaceMatch(session.editor, app.lastQuery, text)
+        if(outcome == "replaced") { Document.report(session, "Replaced one match") }
+        if(outcome == "noMatch") { Document.report(session, "The selection is no longer the match") }
+        if(outcome == "tooLarge") { Document.report(session, Commands.limitRefusal) }
+    }
+    if(action == "gotoLine") {
+        problem: Commands.gotoLine(session.editor, text)
+        if(problem !== null) { Document.report(session, problem) }
+    }
+    ui
+}
+
+// The first logical line terminator of `text` ("\r\n", "\r" or "\n"), or
+// "\n" when it has none: what the Editor presentation inserts for Enter.
+terminator: (text) => {
+    found: null
+    index: 0
+    while((found === null) && (index < text.size())) {
+        scalar: text[index]
+        if(scalar == "\n") { found = "\n" }
+        if(scalar == "\r") {
+            found = "\r"
+            if(((index + 1) < text.size()) && (text[index + 1] == "\n")) { found = "\r\n" }
+        }
+        index = index + 1
+    }
+    if(found === null) { found = "\n" }
+    found
+}
+
+/// The text an editing event would insert in `editor` through the public
+/// presentation (a text scalar, HT for Tab, the document's first line
+/// terminator for Enter), or null for events that never grow the text.
+insertion: (editor, event) => {
+    inserted: null
+    if(event.kind == "text") { inserted = event.text }
+    if(event.kind == "key") {
+        if(event.key == "tab") { inserted = "\t" }
+        if(event.key == "enter") { inserted = terminator(editor.text()) }
+    }
+    inserted
+}
+
+// Hands `event` to `view` unless it would grow `editor` beyond the limit,
+// which is refused visibly with text, selection and history unchanged.
+// Every other failure of the presentation propagates.
+edit: (view, editor, session, event, extend) => {
+    inserted: insertion(editor, event)
+    admitted: true
+    if(inserted !== null) { admitted = Document.admits(editor, inserted) }
+    if(admitted) {
+        view.handle(event, extend: extend)
+    } else {
+        Document.report(session, Commands.limitRefusal)
+    }
+    admitted
+}
+
+/// Dispatches one event to the component published by the last frame
+/// only, and only while the Screen keeps the published geometry. Without a
+/// published target, or after a geometry change, the event is not acted on
+/// and the next frame recomposes.
+dispatch: (screen, app, ui, event) => {
+    target: ui.target
+    ui.target = null
+    if(event.kind == "resize") {
+        target = null
+        if(ui.view !== null) { ui.view.handle(event) }
+        if(ui.prompt !== null) { ui.prompt.view.handle(event) }
+        if((ui.confirm !== null) && (ui.confirm.active !== null)) { ui.confirm.active.handle(event) }
+    }
+    if(target !== null) {
+        current: screen.size()
+        if((ui.size === null) || (current.rows != ui.size.rows) || (current.columns != ui.size.columns)) {
+            target = null
+        }
+    }
+    key: null
+    if(event.kind == "key") { key = event.key }
+    if(target == "editor") {
+        if(key == "escape") {
+            ui.mode = "menu"
+            ui.menuIndex = 0
+        } else {
+            edit(ui.view, app.session.editor, app.session, event, app.session.mark)
+        }
+    }
+    if(target == "menu") {
+        count: Commands.menu.size()
+        if(key == "escape") { release(ui) }
+        if(key == "up") { ui.menuIndex = (ui.menuIndex + count - 1).mod(count) }
+        if((key == "down") || (key == "tab")) { ui.menuIndex = (ui.menuIndex + 1).mod(count) }
+        if(key == "home") { ui.menuIndex = 0 }
+        if(key == "end") { ui.menuIndex = count - 1 }
+        if(key == "pageUp") {
+            ui.menuIndex = ui.menuIndex - 8
+            if(ui.menuIndex < 0) { ui.menuIndex = 0 }
+        }
+        if(key == "pageDown") {
+            ui.menuIndex = ui.menuIndex + 8
+            if(ui.menuIndex >= count) { ui.menuIndex = count - 1 }
+        }
+        if(key == "enter") {
+            id: Commands.menu[ui.menuIndex].id
+            release(ui)
+            activate(screen, app, ui, id)
+        }
+    }
+    if(target == "prompt") {
+        if(key == "escape") {
+            release(ui)
+            Document.report(app.session, "Cancelled")
+        } else {
+            if(key == "enter") {
+                answer(screen, app, ui)
+            } else {
+                // Enter is intercepted above and text events carrying a line
+                // terminator are ignored, so a prompt stays single-line.
+                terminatorText: false
+                if(event.kind == "text") { terminatorText = (event.text == "\r") || (event.text == "\n") }
+                if(!terminatorText) { edit(ui.prompt.view, ui.prompt.editor, app.session, event, false) }
+            }
+        }
+    }
+    if(target == "confirm") {
+        if(key == "escape") {
+            // Escape cancels the confirmation; it never discards.
+            release(ui)
+            Document.report(app.session, "Cancelled")
+        } else {
+            ui.confirm.choice = null
+            ui.confirm.active.handle(event)
+            choice: ui.confirm.choice
+            if(choice !== null) { settle(screen, app, ui, choice) }
+        }
+    }
+    ui
+}
+
+/// The single event loop. A frame is composed only when something changed;
+/// the Clipboard is served between bounded Screen polls. Each wait observes
+/// a Future so cooperative interruption can cancel the application task.
+loop: (screen, app) => {
+    ui: interaction()
+    readEvent: () => screen.nextEvent(100)
+    while(app.running) {
+        if(ui.stale) {
+            Presentation.frame(screen, app, ui)
+            ui.stale = false
+        }
+        if(app.clipboard !== null) { app.clipboard.poll() }
+        event: readEvent.future().value()
+        if(event !== null) {
+            dispatch(screen, app, ui, event)
+            ui.stale = true
+        }
+    }
+    app
+}
+
+/// Holds the Screen (from `openScreen`) and, when `openClipboard` is not
+/// null, the Clipboard around `body(screen)`. Each acquisition is
+/// immediately under its own ensure: the Clipboard is closed first and the
+/// Screen close is always attempted and observed, even when closing the
+/// Clipboard failed.
+///
+/// After release, on every exit, every retained publication cleanup
+/// diagnostic is passed to `notify`. Precedence:
+/// - an Error of acquisition, the body or release is signalled again exactly
+///   (the cleanup diagnostics were already reported);
+/// - otherwise the first retained cleanup Error is signalled from cleanup,
+///   so it prevails over a normal Quit and over cancellation;
+/// - otherwise a cancellation simply continues to unwind.
+hold: (app, openScreen, openClipboard, body, notify) => {
+    failure: { error: null }
+    (() => {
+        Error.handle(() => {
+            screen: openScreen()
+            (() => {
+                if(openClipboard !== null) {
+                    clipboard: openClipboard()
+                    (() => {
+                        app.clipboard = clipboard
+                        body(screen)
+                    }).ensure(() => {
+                        app.clipboard = null
+                        clipboard.close()
+                    })
+                } else {
+                    body(screen)
+                }
+            }).ensure(() => {
+                close: screen.close()
+                close.value()
+            })
+            null
+        }, (error) => {
+            failure.error = error
+            null
+        })
+    }).ensure(() => {
+        notices: Persistence.cleanupNotices(app.session)
+        if(notices.size() > 0) {
+            notify(notices)
+            if(failure.error === null) { app.session.cleanups[0].error.signal() }
+        }
+    })
+    if(failure.error !== null) { failure.error.signal() }
+    null
+}
+
+// ---- Entry --------------------------------------------------------------
+
+/// Opens the initial document before any terminal is acquired. On failure
+/// the diagnostic goes to `notify` and the run fails: with the exact Error
+/// when one was signalled, or with an ordinary new Error for an application
+/// refusal (such as a directory or link) that carried none.
+initial: (io, fs, path, notify) => {
+    opened: Persistence.open(io, fs, path)
+    if(opened.session === null) {
+        notify(Array(opened.problem))
+        if(opened.error !== null) { opened.error.signal() }
+        Error().signal()
+    }
+    opened.session
+}
+
+// Writes `lines` and observes every write Future.
+write: (writer, lines) => {
+    for(text in lines) { writer.writeLine(text).value() }
+    null
+}
+
+// Prefixes every line with the application name.
+named: (lines) => Arrays.map(lines, (text) => "pedit: " + text)
+
+/// Runs the Editor. `options` carries `args` (process.args()), `process`,
+/// `hasFilesystem`/`hasEntropy` (whether the bootstrap slot exists) and the
+/// capabilities `filesystem`/`entropy` (null when the slot is absent).
+/// Invalid arguments and initial-open failures are reported on stderr and
+/// fail ordinarily, before any terminal or Clipboard is acquired.
+run: (options) => {
+    proc: options.process
+    errors: () => TextWriter(proc.stderr(), proc.stderrEncoding())
+    parsed: Arguments.parse(options.args)
+    problem: parsed.error
+    if(problem === null) {
+        if(!parsed.help) { problem = Arguments.authorityProblem(parsed, options.hasFilesystem) }
+    }
+    if(problem !== null) {
+        write(errors(), named(Array(problem, "Run 'protos run Main --help' for usage.")))
+        Error().signal()
+    }
+    if(parsed.help) {
+        write(TextWriter(proc.stdout(), proc.stdoutEncoding()), Arguments.helpLines)
+    } else {
+        app: {
+            session: Document.empty(null)
+            clipboard: null
+            fs: options.filesystem
+            entropy: options.entropy
+            io: Persistence.files
+            lastQuery: null
+            running: true
+        }
+        if(parsed.path !== null) {
+            app.session = initial(app.io, app.fs, parsed.path, (lines) => write(errors(), named(lines)))
+        }
+        openClipboard: null
+        if(parsed.socket !== null) {
+            openClipboard = () => Clipboard.openWayland(parsed.socket, parsed.seat, "readWrite", 1048576, 1000)
+        }
+        hold(app, () => Screen.openControlling(keys: "editing"), openClipboard,
+            (screen) => loop(screen, app),
+            (lines) => write(errors(), named(lines)))
+    }
+    null
+}
+
+// Module surface.
+this.run: run
+this.hold: hold
+this.initial: initial
+this.interaction: interaction
+this.dispatch: dispatch
+this.activate: activate
+this.settle: settle
+this.insertion: insertion
+this.Arguments: Arguments
+this.Document: Document
+this.Persistence: Persistence
+this.Commands: Commands
+this.Presentation: Presentation

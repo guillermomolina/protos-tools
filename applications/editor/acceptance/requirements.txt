@@ -1,0 +1,2 @@
+# No third-party Python packages. The observer uses standard-library ctypes
+# with external system libvterm 0.3.x (Linux SONAME libvterm.so.0).

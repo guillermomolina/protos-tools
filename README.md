@@ -6,8 +6,7 @@ demonstrate and use Protos as a general-purpose application development
 platform, by building ordinary, independently developed applications on top of
 the public Protos language and Standard Library.
 
-> **Status:** No application is currently available. The applications listed
-> below are planned or proposed; none of them is a released product.
+> **Status:** ProtosEdit 0.1.0 — initial Native-validated release.
 
 ## Related projects
 
@@ -20,7 +19,7 @@ the public Protos language and Standard Library.
 
 | Application | Description | Status |
 | --- | --- | --- |
-| Editor | Standalone terminal source and text editor | Distribution design selected; implementation prerequisites pending |
+| ProtosEdit | Standalone terminal source and text editor | 0.1.0 — Native validated |
 | File Manager | Dual-pane terminal file manager inspired by Midnight Commander | Proposed |
 | Viewer | Standalone text and binary file viewer | Proposed |
 
@@ -51,15 +50,38 @@ This boundary is strict:
 - A global installer, dedicated launcher or package registry is not required
   by the selected Editor architecture.
 
-The intended future layout places each application under its own directory,
-such as `applications/editor/`. These directories will be created only when
-they contain real implementation content.
+Each application lives in its own package directory under `applications/`.
+Currently only `applications/editor/` exists. Directories for other
+applications are created only when they contain real implementation content.
 
 ## Development
 
 All application functionality is implemented in Protos, using only documented
 public Protos contracts. Repository-local rules for contributors and coding
 agents are defined in [AGENTS.md](AGENTS.md).
+
+Editor development and validation using a compatible Native distribution:
+
+```sh
+make setup
+make test
+make test-observer
+make acceptance
+```
+
+For complete integrated Native validation, including Wayland:
+
+```sh
+make check-all WAYLAND_SOCKET=/path/to/test-socket WAYLAND_SEAT=seat0
+```
+
+The default launcher is `$HOME/.local/bin/protos` (an installed Native
+Protos distribution). Override it with `PROTOS=/absolute/path/to/native/protos`.
+Results stay under `results/local/validation/`. A Wayland compositor supporting ext_data_control_manager_v1
+is required for complete acceptance. An existing desktop session
+may be used with the user's consent; the test changes its clipboard. The Makefile does not install Protos
+or certify the supplied launcher's runtime type. `make acceptance ONLY=09-save-as`
+selects a focal scenario; `make check-all` always selects all scenarios.
 
 ## Selected Editor execution model
 
@@ -71,25 +93,43 @@ own package root. Runtime options precede the entry and application
 arguments follow it. All required host capabilities must be granted
 explicitly through supported public mechanisms.
 
-This describes the selected architecture, not an available executable.
-There are currently no installation or runnable application instructions
-because the Editor has not yet been implemented.
+Installation, launch commands, authority, limits and validation are
+documented in [applications/editor/README.md](applications/editor/README.md).
+The initially compatible Protos revision is
+`4895fea9d5c79114f4c595ff836b1f9db797d7d3`.
 
 ## Project status
 
-The repository currently contains project documentation and repository
-hygiene checks only.
-
 The Editor implementation is tracked by
-[TOOL019](https://github.com/guillermomolina/protos/issues/1465).
-Its remaining prerequisites include:
+[TOOL019](https://github.com/guillermomolina/protos/issues/1465). Its
+upstream prerequisites ([D294](https://github.com/guillermomolina/protos/issues/1462),
+[D296](https://github.com/guillermomolina/protos/issues/1487) and
+[D297](https://github.com/guillermomolina/protos/issues/1488)) are delivered
+in the compatible Protos revision above.
 
-- [D294](https://github.com/guillermomolina/protos/issues/1462):
-  completion of distribution and governance reconciliation.
-- [D296](https://github.com/guillermomolina/protos/issues/1487):
-  general standalone filesystem publication assurance and its implementation.
-- [D297](https://github.com/guillermomolina/protos/issues/1488):
-  general cooperative application interruption and its implementation.
+The maintainer observed 136/136 Native Protos tests on Protos
+0.4.287-SNAPSHOT at `a5e9e157f73d519949a0bbfe4d4f9139e90ce033`,
+38/38 libvterm observer tests, six successful historical replays and six
+successful live corrective focal scenarios. The subsequent full Native PTY
+run recorded 31 PASS, one FAIL (33, expected `Ra`, observed `QRa`), and one
+NOT RUN (26, no dedicated Wayland compositor). These were intermediate results, superseded by final integrated validation.
+The repository's automated checks are hygiene and static
+structure checks only; they are not application tests.
+
+The external harness uses Python standard-library ctypes in
+`applications/editor/acceptance/.venv` and separately provisioned system libvterm 0.3.x, Linux
+SONAME `libvterm.so.0`, never in the Editor distribution. The comment-only
+requirements file removes former Python dependencies when synchronized.
+Reconstructed row transitions, raw PTY
+evidence, exact file bytes, exit status and termios restoration are separate
+assertions. Incremental logs include progress and latest/failure screens;
+the observer covers known Editor output, not full xterm compatibility.
+Focal selection excludes scenarios as `SKIPPED`; selected `NOT RUN` or
+`FAIL`, and empty selections, fail the run. See the
+[acceptance guide](applications/editor/acceptance/README.md) for details.
+It also documents the optional `replay_terminal_evidence.py --evidence`
+command. Historical replay reconstructs captured screens without launching
+Protos and cannot establish successful live PTY acceptance.
 
 The File Manager and Viewer remain proposals, not approved implementation
 contracts.
@@ -107,3 +147,25 @@ Protos Tools is licensed under the Adaptive Public License 1.0
 
 The complete repository-specific license, including its selected
 adaptive terms, is available in [LICENSE.TXT](LICENSE.TXT).
+
+## Final release validation
+
+Final integrated Native validation completed on 2026-12-13:
+
+- Protos test suite: PASS (138-test inventory).
+- libvterm observer: 38/38 PASS.
+- Live Native PTY acceptance: 33/33 PASS.
+- KDE Plasma Wayland clipboard: PASS.
+- No failed, skipped or unexecuted acceptance scenarios.
+- `PROTOS_TOOLS_CHECK_ALL=PASS`.
+
+Validated using Protos Native 0.4.287-SNAPSHOT, product revision
+`a5e9e157f73d519949a0bbfe4d4f9139e90ce033`.
+
+The final PTY evidence is recorded locally under
+`results/local/validation/editor-pty-native-20261213-131831`.
+
+The initial release remains a single-document terminal editor.
+Permanent menus, mouse interaction, window management, scrollbars
+and performance improvements are outside this release's scope.
+No performance benchmark or full terminal compatibility is claimed.
