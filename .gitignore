@@ -2,7 +2,8 @@
 /target/
 /results/local/
 
-# Python cache files, should diagnostic utilities be added later
+# Python acceptance environment (uv) and generated artifacts
+.venv/
 __pycache__/
 *.py[cod]
 

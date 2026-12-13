@@ -1,0 +1,268 @@
+# Editor PTY acceptance
+
+`editor_pty.py` runs the real Editor in a real pseudoterminal with a
+controlling terminal, using an explicitly supplied Protos launcher. It is
+external Python test infrastructure using standard-library ctypes and system
+libvterm 0.3.x for reconstructed screen state.
+The Editor itself never runs Python.
+
+## Running
+
+From this directory:
+
+The system must provide libvterm **0.3.x** with Linux SONAME
+`libvterm.so.0`, visible to the shared-library loader. Provision that system
+dependency separately; the harness never installs or downloads it. Required
+public symbols are checked when loading it; this does not certify the
+installed package version. Missing or incompatible libraries make selected
+interactive scenarios `NOT RUN` with an actionable diagnostic. Plain CLI
+scenarios remain usable. `run.json` records the library identifier.
+
+```sh
+uv venv .venv
+
+uv pip sync --allow-empty-requirements --python .venv/bin/python requirements.txt
+
+uv pip check --python .venv/bin/python
+
+uv run --no-project --python .venv/bin/python python -m unittest -v test_terminal_observation
+
+# Native launcher
+uv run --no-project --python .venv/bin/python python editor_pty.py \
+    --protos /path/to/native/protos \
+    --results ../../../results/local
+
+```
+
+Use only `uv` for the Python environment: no global `pip`, system-wide
+Python installation, `sudo` or manual activation. The environment lives in
+`applications/editor/acceptance/.venv` (ignored by Git) and is used only by
+this external harness; the Editor has no Python dependency.
+`requirements.txt` is comment-only: no third-party Python packages are
+required. Synchronizing it removes the former Python dependencies from this
+uv environment. The shared library is exclusively an external validation
+dependency; neither it nor its implementation is copied into the Editor
+distribution.
+
+Options:
+
+- `--results` must be inside this repository (`results/local/` is ignored by
+  Git). Each run creates `editor-pty-native-<timestamp>/` with a private copy
+  of the package, one authorized directory per scenario, `logs/<scenario>/`
+  (`run.json`, `stdout.log`, `stderr.log`, `pty.log`, `progress.log`,
+  `screen.txt`, and on failure `failure-screen.txt`) and `summary.txt`.
+- `--term` (default `xterm-256color`) is the terminal type given to the
+  Editor; key sequences come from its terminfo entry through Python's
+  `curses`. The harness's own `TERM` is never used. If the entry is missing,
+  interactive scenarios are reported `NOT RUN`.
+- `--timeout` (default 60 s) only detects hangs.
+- `--wayland-socket` and `--wayland-seat` enable the clipboard scenario.
+  Use a compositor that offers `ext_data_control_manager_v1`.
+  An existing desktop session may be used with the user's consent;
+  the scenario changes its clipboard.
+- `--only TEXT` (repeatable) runs selected scenarios; the others are reported
+  as `SKIPPED`.
+
+A focal run exits 0 only when at least one scenario is selected and every
+selected scenario passes. An empty selection fails clearly. `SKIPPED`
+scenarios do not fail a focal run; selected `NOT RUN` and `FAIL` scenarios
+do. A full run requires all 33 scenarios to pass, including Wayland;
+missing compositor configuration is `NOT RUN`. Failures accumulate and the
+remaining selected scenarios still run.
+
+## Scenarios
+
+| # | Scenario | Expectation |
+| --- | --- | --- |
+| 01 | Help without grants | status 0, usage text |
+| 02 | Invalid guest arguments | status 1, diagnostic |
+| 03 | Invalid host arguments (duplicate `--cooperative-interrupt`) | status 2 |
+| 04 | No library grants | status 1, terminal unchanged |
+| 05 | Initial file without Filesystem | status 1, diagnostic |
+| 06 | Open and Quit | status 0, file unchanged, termios restored |
+| 07 | Edit and Save | exact new content |
+| 08 | Save of a new empty file | empty file created |
+| 09 | Save As | new file, source unchanged |
+| 10 | Save As onto an existing file | destination kept, "Not saved" |
+| 11 | Exact bytes | BOMs, Unicode, CR/LF/CRLF, tabs, no final newline |
+| 12 | External modification before Save | conflict dialog, external content kept |
+| 13 | Dirty Quit, Cancel | Editor keeps running |
+| 14 | Dirty Quit, Discard | file unchanged |
+| 15 | Dirty Quit, Save | file saved, exit |
+| 16 | Portable Filesystem | publication rejected, no entries left |
+| 17 | Reinforced without assurance | publication rejected, no entries left |
+| 18 | No Entropy | "Save is unavailable" |
+| 19 | Resize, including below the minimum | content kept, editing resumes |
+| 20 | SIGINT while waiting | status 130, nothing saved |
+| 21 | Restoration after normal exit | termios equal |
+| 22 | Restoration after error (unopenable clipboard) | status 1, termios equal |
+| 23 | Restoration after interruption | status 130, termios equal |
+| 24 | Inconsistent lock or manifest (isolated copy) | launcher rejects |
+| 25 | Host options after `Main` | status 1, "unknown option" |
+| 26 | Wayland clipboard (optional) | System Copy then Paste; NOT RUN without a compositor |
+| 27 | Initial directory | status 1, "not a regular file" |
+| 28 | Initial symbolic link | status 1, "not a regular file", target unchanged |
+| 29 | 1 MiB document, refused insertion | refusal shown, clean Quit, file unchanged |
+| 30 | 1 MiB document, Delete then insertion, Save | exact new content |
+| 31 | Dirty Quit without Entropy | Save not offered, Enter cancels, Discard exits |
+| 32 | Confirmation unfit after resize | visible refusal, dialog recovery, explicit Cancel then Quit/Discard, original bytes retained |
+| 33 | Interaction after restoring geometry | clipped refusal, editor recovery, subsequent edit and Save produce exact `Ra` |
+
+## Evidence and logs
+
+One persistent `TerminalObservation` uses the public libvterm C API through
+ctypes throughout each session. Every master-PTY chunk feeds it once, in
+arrival order. Matching uses Unicode rows, never unrelated rows joined
+together or stripped escape bytes. ncurses partial overwrites and deletion
+therefore preserve unchanged cells, including the observed `Opened a.txt`
+to `Saved a.txt` update using `Sav` followed by CSI delete-character.
+Restricted-region CSI S/T scrolling and alternate-screen handling belong to
+libvterm; the harness contains no escape parser, emulator or fallback.
+Input bytes are preserved, including NULs. A standard-library incremental
+UTF-8 decoder retains only incomplete trailing UTF-8 bytes between deliveries.
+Libvterm receives the original complete byte sequences; consumption is verified. Snapshots flush damage and extract each physical
+row separately as strict UTF-8. They do not interpret cell coordinates as
+Unicode string indices; trailing blank padding need not be returned.
+
+Each observer owns one opaque VTerm and borrows its screen. UTF-8 and
+alternate-screen support are enabled before the initial reset. Initialization
+failures release native ownership; session cleanup explicitly calls the
+idempotent observer `close()`. Closed observations reject further use.
+
+Action boundaries record the visible rows and received-byte counter.
+Readiness, a false-to-true predicate transition, disappearance and compound
+postconditions are distinct. An unrelated redraw cannot establish that an
+already visible status was produced again. Save observes the dirty/new
+document, actual selected Save entry, menu disappearance, operation status,
+Saved footer and header association with no overlay or Modified marker.
+Exact file bytes remain an independent assertion after exit.
+
+Menu checks require the full heading, including its optional page suffix,
+and the exact selected label inside the menu region. Each Down waits for
+the intended selection; unavailable entries are still deliberately invoked.
+Save As checks the actual prompt and replaces exactly the fixture's five
+initial characters before verifying the new visible name. Confirmation
+checks inspect their title and button region, including capability-dependent
+button order; cancellation requires the region to disappear and editing to
+resume. Text snapshots do not encode focus styling: the initial focus
+contract is checked through activation effects (including initial Cancel).
+
+Resize checks require subsequent received PTY output and the expected
+application state. Compact 3x10 presentation and clipped `En`/`Enl` refusals
+are distinguished from the full 1x80 refusal. Clipping the observer alone
+does not prove an application redraw. Live scenarios 32 and 33 send no
+application input while unfit: neither has an acknowledgement that an ignored
+event was dispatched before geometry was restored. They verify visible
+refusal and recovery, followed by cancellation/discard or editing/saving,
+normal exit, exact file bytes and terminal restoration.
+
+Two deterministic `PresentationTest.protos` tests hold the Screen fixture's
+geometry unfit while calling `Application.dispatch` directly. The editor
+test checks that Q changes neither text, selection, revision nor clean state;
+after recovery R produces `Ra` with one revision increment and Undo restores
+`a`. The confirmation test checks that Enter cannot activate the invisible
+confirmation or publish, and that recovery followed by Escape preserves the
+dirty document and publication baseline. This is the ignored-event dispatch
+coverage; live PTY recovery does not demonstrate consumption of such events.
+
+Raw PTY, stdout and stderr logs are independent, written and flushed as
+chunks arrive without retaining their history in session memory.
+`screen.txt` updates only on observed changes. `progress.log` records named
+actions, expectations, geometry, completions and failures. `run.json`
+records argv, cwd and initial geometry before launch, then actual status,
+error, timeout, killed and restored fields at completion. Raw logs are not
+rewritten at finalization. `failure-screen.txt` preserves the first failed
+screen before diagnostic cleanup changes it.
+
+A failed expectation stops scenario actions and requests a diagnostic
+SIGINT only on the child's own group when cooperative interruption was
+enabled. A short bounded drain precedes forced group termination if needed;
+the child is reaped and descriptors closed. Cleanup never turns a failure
+into success. Explicit interruption scenarios remain separate. Termios is
+compared after termination and before closing the slave; a forced kill
+never establishes cooperative restoration. Scenario 22 additionally requires
+ordered raw terminfo acquisition/restoration sequences; insufficient
+terminfo lifecycle evidence makes it `NOT RUN`.
+
+The maintainer observed Native 136/136 Protos tests on Protos
+0.4.287-SNAPSHOT, revision `a5e9e157f73d519949a0bbfe4d4f9139e90ce033`,
+and 25/25 former Python observer tests. Full Native PTY acceptance recorded
+26 PASS, 6 FAIL and 1 NOT RUN (Wayland, no dedicated compositor). Scenarios
+09, 10, 12, 13, 31 and 32 failed because the former pyte 0.8.2 backend
+ignored CSI S/T scrolling, leaving stale modal text. Save As did preserve
+`a.txt` as `one` and create `b.txt` as `2one`; that filesystem effect does
+not establish complete interactive acceptance.
+
+The maintainer observed 136/136 Native Protos tests on Protos
+0.4.287-SNAPSHOT at `a5e9e157f73d519949a0bbfe4d4f9139e90ce033`,
+38/38 libvterm observer tests, six successful historical replays and six
+successful live corrective focal scenarios. The subsequent full Native PTY
+run recorded 31 PASS, one FAIL (33, expected `Ra`, observed `QRa`), and one
+NOT RUN (26, no dedicated Wayland compositor). Scenario 33 also failed through
+the Native-only root Makefile. Its former sequence sent Q and immediately
+restored geometry, so Q could be dispatched after recovery and produce
+`QRa` instead of `Ra`. Diagnostic runs retaining unfit geometry for 0.25,
+1 and 2 seconds after Q all passed. Those holds are timing evidence, not
+deterministic acknowledgements that Q was consumed while unfit.
+
+The correction removes that unsynchronized Q from scenario 33 and the
+analogous Enter from scenario 32, without adding holds, retries, queue
+flushing, forced redraws or production instrumentation. The two deterministic
+tests bring the Protos test inventory from 136 to 138; the 38 observer tests
+and 33 PTY scenarios remain. These corrections subsequently passed final integrated Native validation.
+Historical failures remain historical evidence.
+
+## Optional historical replay
+
+From `applications/editor/acceptance`, using the existing evidence:
+
+```sh
+uv run --no-project --python .venv/bin/python python replay_terminal_evidence.py \
+    --evidence ../../../results/local/tool019-pty-native-full/editor-pty-native-20261213-121626
+```
+
+This utility reads existing `logs/<scenario>/pty.log` and `progress.log`;
+it never launches Protos. It prints a separate replay result for each of the
+six recordings and fails if any is missing, malformed or reconstructs an
+unexpected screen. It stops at received-byte offsets 2499, 2484, 2673,
+4526, 4555 and 5665 respectively, excluding diagnostic cleanup. Scenario 32
+replays the recorded resize to 1x80 at offset 4343 and back to 24x80 at
+4465. The other five retain 24x80 geometry. It requires the operation status,
+correct association/state and editor presentation without the stale overlay.
+Successful historical replay is observer evidence only: it does not rerun
+application actions, filesystem effects, exit status or terminal restoration,
+and cannot turn a failed live scenario into PASS.
+
+## What this harness does not prove
+
+- libvterm observes the Editor's known output; this harness does not certify complete
+  xterm compatibility, visual styling, focus attributes or physical display
+  behavior. Raw bytes, reconstructed rows, filesystem effects, exit status
+  and termios restoration are separate evidence and cannot replace one another.
+- Races between cancellation and publication commit are covered
+  deterministically by `tests/PersistenceTest.protos` with controlled
+  receipts. This harness cannot inject a provider race.
+- Restoration after forced termination (SIGKILL) is not promised and not
+  tested.
+
+## Final release validation
+
+Final integrated Native validation completed on 2026-12-13:
+
+- Protos test suite: PASS (138-test inventory).
+- libvterm observer: 38/38 PASS.
+- Live Native PTY acceptance: 33/33 PASS.
+- KDE Plasma Wayland clipboard: PASS.
+- No failed, skipped or unexecuted acceptance scenarios.
+- `PROTOS_TOOLS_CHECK_ALL=PASS`.
+
+Validated using Protos Native 0.4.287-SNAPSHOT, product revision
+`a5e9e157f73d519949a0bbfe4d4f9139e90ce033`.
+
+The final PTY evidence is recorded locally under
+`results/local/validation/editor-pty-native-20261213-131831`.
+
+The initial release remains a single-document terminal editor.
+Permanent menus, mouse interaction, window management, scrollbars
+and performance improvements are outside this release's scope.
+No performance benchmark or full terminal compatibility is claimed.

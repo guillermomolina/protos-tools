@@ -1,0 +1,574 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/guillermomolina/protos-tools
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+// Frame composition, geometry, focus and resource custody over test-only
+// Screen and Clipboard doubles that implement the public surfaces used.
+// These tests check the application's composition and ordering; they do
+// not demonstrate real terminal restoration, which only the PTY acceptance
+// harness observes.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Paths: import("std:io/paths")
+Application: import("self:Application")
+Support: import("./Support.protos")
+Document: Application.Document
+Presentation: Application.Presentation
+Commands: Application.Commands
+
+utf8: (text) => Encoding.UTF8.encode(text)
+
+opened: (name, text) => Document.fromBytes(Paths.parse(name), utf8(text))
+
+dirtyUntitled: (text) => {
+    session: Document.empty(null)
+    session.editor.replaceSelection(text)
+    session
+}
+
+frame: (screen, app, ui) => Presentation.frame(screen, app, ui)
+
+// A retained cleanup diagnostic record for `error`.
+cleanup: (error) => {
+    { error: error; stagingPath: null; published: true; path: Paths.parse("a.txt") }.freeze()
+}
+
+// A notify double collecting reported lines in a shared record.
+collector: () => {
+    record: null
+    record = {
+        lines: Array()
+        notify: (lines) => {
+            record.lines = lines
+            null
+        }
+    }
+    record
+}
+
+tests: Array(
+    Test("a normal geometry shows header, document, state and the widget position", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("hello.protos", "message: \"Hello\"\n"))
+        ui: Application.interaction()
+        Assertions.require(frame(screen, app, ui) == "editor")
+        Assertions.require(Support.shows(screen, "ProtosEdit"))
+        Assertions.require(Support.shows(screen, "hello.protos"))
+        Assertions.require(Support.shows(screen, "Esc Commands | Saved | Mark off"))
+        // The line/column indicator belongs to the public Editor presentation.
+        position: ""
+        for(put in screen.puts) {
+            if((put.row == 21) && put.reverse) {
+                Assertions.require(put.column == position.size())
+                position = position + put.text
+            }
+        }
+        Assertions.require((position == "Ln 1 Col 1") ||
+            (position == "plain Ln 1 Col 1"))
+        Assertions.require(screen.outside == 0)
+    }),
+    Test("document state distinguishes Clean, New, Saved and Modified", () => {
+        Assertions.require(Presentation.state(Document.empty(null)) == "Clean")
+        Assertions.require(Presentation.state(Document.empty(Paths.parse("n.txt"))) == "New")
+        Assertions.require(Presentation.state(opened("a.txt", "a")) == "Saved")
+        Assertions.require(Presentation.state(dirtyUntitled("x")) == "Modified")
+    }),
+    Test("each frame clears and presents exactly once", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        frame(screen, app, ui)
+        Assertions.require(screen.presents == 2)
+        Assertions.require(screen.clears == 2)
+    }),
+    Test("a small terminal drops decoration but keeps the editor", () => {
+        screen: Support.screen(4, 16)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        Assertions.require(frame(screen, app, ui) == "editor")
+        Assertions.require(!Support.shows(screen, "ProtosEdit"))
+        Assertions.require(screen.outside == 0)
+    }),
+    Test("below the minimum geometry nothing is interactive", () => {
+        for(size in Array({ rows: 1; columns: 80 }, { rows: 24; columns: 3 }, { rows: 1; columns: 1 })) {
+            screen: Support.screen(size.rows, size.columns)
+            app: Support.app(opened("a.txt", "keep"))
+            ui: Application.interaction()
+            Assertions.require(frame(screen, app, ui) === null)
+            Assertions.require(screen.presents == 1)
+            Assertions.require(screen.outside == 0)
+            Application.dispatch(screen, app, ui, Support.text("x"))
+            Assertions.require(app.session.editor.text() == "keep")
+        }
+        wide: Support.screen(1, 80)
+        frame(wide, Support.app(opened("a.txt", "keep")), Application.interaction())
+        Assertions.require(Support.shows(wide, "Enlarge the terminal"))
+    }),
+    Test("a resize event invalidates the target until a new frame", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        screen.rows = 10
+        Application.dispatch(screen, app, ui, Support.resize(10, 80))
+        Assertions.require(ui.target === null)
+        Application.dispatch(screen, app, ui, Support.text("x"))
+        Assertions.require(app.session.editor.text() == "abc")
+        Assertions.require(frame(screen, app, ui) == "editor")
+        Application.dispatch(screen, app, ui, Support.text("x"))
+        Assertions.require(app.session.editor.text() == "xabc")
+    }),
+    Test("editor recovery after unfit geometry ignores dispatched text without an edit", () => {
+        screen: Support.screen(24, 80)
+        session: opened("a.txt", "a")
+        app: Support.app(session)
+        ui: Application.interaction()
+        Assertions.require(frame(screen, app, ui) == "editor")
+        selection: session.editor.selection()
+        revision: session.editor.revision()
+        Assertions.require(!Document.dirty(session))
+        screen.rows = 1
+        screen.columns = 3
+        Application.dispatch(screen, app, ui, Support.resize(1, 3))
+        Assertions.require(frame(screen, app, ui) === null)
+        Assertions.require(ui.target === null)
+        Application.dispatch(screen, app, ui, Support.text("Q"))
+        Assertions.require(session.editor.text() == "a")
+        Assertions.require(session.editor.selection().anchor == selection.anchor)
+        Assertions.require(session.editor.selection().caret == selection.caret)
+        Assertions.require(session.editor.revision() == revision)
+        Assertions.require(!Document.dirty(session))
+        Assertions.require(frame(screen, app, ui) === null)
+        screen.rows = 24
+        screen.columns = 80
+        Application.dispatch(screen, app, ui, Support.resize(24, 80))
+        Assertions.require(frame(screen, app, ui) == "editor")
+        Assertions.require(ui.target == "editor")
+        Application.dispatch(screen, app, ui, Support.text("R"))
+        Assertions.require(session.editor.text() == "Ra")
+        Assertions.require(session.editor.selection().anchor == 1)
+        Assertions.require(session.editor.selection().caret == 1)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(session.editor.revision() == (revision + 1))
+        Assertions.require(session.editor.undo())
+        Assertions.require(session.editor.text() == "a")
+        Assertions.require(!Document.dirty(session))
+    }),
+    Test("a geometry change without a resize event blocks the pending action", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(frame(screen, app, ui) == "menu")
+        ui.menuIndex = Commands.menu.size() - 1
+        screen.columns = 30
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(app.running)
+        Assertions.require(ui.mode == "menu")
+        Assertions.require(ui.target === null)
+        Assertions.require(frame(screen, app, ui) == "menu")
+    }),
+    Test("no event is handled before a successful frame", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        Application.dispatch(screen, app, ui, Support.text("x"))
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(app.session.editor.text() == "abc")
+        Assertions.require(ui.mode == "edit")
+    }),
+    Test("Escape opens a visible menu with a selected entry", () => {
+        screen: Support.screen(30, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(frame(screen, app, ui) == "menu")
+        Assertions.require(Support.shows(screen, ">  New") || Support.shows(screen, "> New"))
+        Assertions.require(Support.shows(screen, "Quit"))
+    }),
+    Test("the menu is paginated when it does not fit", () => {
+        screen: Support.screen(12, 60)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(frame(screen, app, ui) == "menu")
+        Assertions.require(Support.shows(screen, "(1/"))
+        Assertions.require(!Support.shows(screen, "Quit"))
+        Application.dispatch(screen, app, ui, Support.key("end"))
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "> Quit"))
+        Assertions.require(screen.outside == 0)
+    }),
+    Test("unavailable commands are marked even when narrow and never activated", () => {
+        screen: Support.screen(30, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, " -Save  (unavailable)"))
+        narrow: Support.screen(30, 10)
+        narrowUi: Application.interaction()
+        narrowUi.mode = "menu"
+        frame(narrow, app, narrowUi)
+        Assertions.require(Support.shows(narrow, " -Save"))
+        Assertions.require(narrow.outside == 0)
+        Application.activate(screen, app, ui, "save")
+        Assertions.require(app.session.status == "Save is unavailable")
+    }),
+    Test("a confirmation in one row is never answerable", () => {
+        screen: Support.screen(1, 80)
+        app: Support.app(dirtyUntitled("dirty"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "quit")
+        Assertions.require(ui.mode == "confirm")
+        Assertions.require(frame(screen, app, ui) === null)
+        Assertions.require(ui.confirm.active === null)
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(app.running)
+        Assertions.require(app.session.editor.text() == "dirty")
+    }),
+    Test("a confirmation that stops fitting is deactivated and recovers", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(dirtyUntitled("dirty"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "quit")
+        Assertions.require(frame(screen, app, ui) == "confirm")
+        Assertions.require(ui.confirm.active !== null)
+        screen.rows = 1
+        Assertions.require(frame(screen, app, ui) === null)
+        Assertions.require(ui.confirm.active === null)
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(app.running)
+        screen.rows = 24
+        Assertions.require(frame(screen, app, ui) == "confirm")
+        Assertions.require(ui.confirm.active !== null)
+    }),
+    Test("confirmation recovery after unfit geometry ignores dispatched Enter without publication", () => {
+        screen: Support.screen(24, 80)
+        session: opened("a.txt", "a")
+        session.editor.replaceSelection("b")
+        io: Support.io(
+            Array(Support.at("a.txt", Support.regular(1))),
+            Array(Support.at("a.txt", utf8("a"))),
+            publish: (f, p, e, x, b, m) => { Assertions.require(false); null })
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        ui: Application.interaction()
+        baseline: session.original
+        saved: session.saved
+        path: session.path
+        selection: session.editor.selection()
+        revision: session.editor.revision()
+        Assertions.require(Document.dirty(session))
+        Assertions.require(frame(screen, app, ui) == "editor")
+        Application.activate(screen, app, ui, "quit")
+        Assertions.require(frame(screen, app, ui) == "confirm")
+        Assertions.require(ui.target == "confirm")
+        Assertions.require(ui.confirm.active !== null)
+        Assertions.require(ui.confirm.choices[0] == "save")
+        screen.rows = 1
+        Application.dispatch(screen, app, ui, Support.resize(1, 80))
+        Assertions.require(frame(screen, app, ui) === null)
+        Assertions.require(ui.target === null)
+        Assertions.require(ui.confirm.active === null)
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(app.running)
+        Assertions.require(app.session === session)
+        Assertions.require(session.editor.text() == "ba")
+        Assertions.require(session.editor.selection().anchor == selection.anchor)
+        Assertions.require(session.editor.selection().caret == selection.caret)
+        Assertions.require(session.editor.revision() == revision)
+        Assertions.require(session.original === baseline)
+        Assertions.require(session.saved == saved)
+        Assertions.require(session.path === path)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(io.calls.size() == 0)
+        screen.rows = 24
+        Application.dispatch(screen, app, ui, Support.resize(24, 80))
+        Assertions.require(frame(screen, app, ui) == "confirm")
+        Assertions.require(ui.target == "confirm")
+        Assertions.require(ui.confirm.active !== null)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(ui.mode == "edit")
+        Assertions.require(ui.confirm === null)
+        Assertions.require(session.status == "Cancelled")
+        Assertions.require(app.running)
+        Assertions.require(app.session === session)
+        Assertions.require(session.editor.text() == "ba")
+        Assertions.require(session.editor.selection().anchor == selection.anchor)
+        Assertions.require(session.editor.selection().caret == selection.caret)
+        Assertions.require(session.editor.revision() == revision)
+        Assertions.require(session.original === baseline)
+        Assertions.require(session.saved == saved)
+        Assertions.require(session.path === path)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(io.calls.size() == 0)
+    }),
+    Test("the drawn confirmation matches its measured extents", () => {
+        for(size in Array({ rows: 24; columns: 80 }, { rows: 10; columns: 40 }, { rows: 7; columns: 24 }, { rows: 4; columns: 12 })) {
+            screen: Support.screen(size.rows, size.columns)
+            app: Support.app(dirtyUntitled("dirty"))
+            ui: Application.interaction()
+            frame(screen, app, ui)
+            Application.activate(screen, app, ui, "quit")
+            target: frame(screen, app, ui)
+            active: ui.confirm.active
+            Assertions.require((target == "confirm") == (active !== null))
+            if(active !== null) {
+                extents: active.measure()
+                Assertions.require(extents.minimumWidth <= size.columns)
+                Assertions.require(extents.minimumHeight <= size.rows)
+            }
+            Assertions.require(screen.outside == 0)
+        }
+    }),
+    Test("a drawn confirmation offers Save, Discard and Cancel when Save can run", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(dirtyUntitled("dirty"), fs: Support.fsToken, entropy: Support.entropyToken)
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "quit")
+        Assertions.require(frame(screen, app, ui) == "confirm")
+        Assertions.require(ui.confirm.choices[0] == "save")
+        Assertions.require(Support.shows(screen, "Discard"))
+        Assertions.require(Support.shows(screen, "Cancel"))
+    }),
+    Test("Enter on a confirmation without Save keeps the document", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(dirtyUntitled("dirty"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "quit")
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(app.running)
+        Assertions.require(app.session.editor.text() == "dirty")
+    }),
+    Test("prompts accept Unicode and stay single-line", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "x \u{754c}\u{1f600} y"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "find")
+        Assertions.require(frame(screen, app, ui) == "prompt")
+        Application.dispatch(screen, app, ui, Support.text("\u{754c}"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("\u{1f600}"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("\n"))
+        frame(screen, app, ui)
+        Assertions.require(ui.prompt.editor.text() == "\u{754c}\u{1f600}")
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(ui.mode == "edit")
+        Assertions.require(app.lastQuery == "\u{754c}\u{1f600}")
+        Assertions.require(app.session.editor.selection().anchor == 2)
+    }),
+    Test("a multi-line initial value is not placed in a prompt", () => {
+        screen: Support.screen(24, 80)
+        prompt: Presentation.prompt(screen, "Save as", "saveAs", initial: "a\nb")
+        Assertions.require(prompt.editor.text() == "")
+        Assertions.require(Presentation.prompt(screen, "Save as", "saveAs", initial: "dir/b").editor.text() == "dir/b")
+    }),
+    Test("Escape cancels a prompt without changing the document", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "gotoLine")
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("9"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(ui.mode == "edit")
+        Assertions.require(app.session.editor.text() == "abc")
+    }),
+    Test("Escape on a confirmation never discards", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(dirtyUntitled("keep me"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.activate(screen, app, ui, "new")
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(app.session.editor.text() == "keep me")
+        Assertions.require(ui.mode == "edit")
+    }),
+    Test("the document is not edited while a dialog has the focus", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("z"))
+        Assertions.require(app.session.editor.text() == "abc")
+        Application.activate(screen, app, ui, "find")
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("z"))
+        Assertions.require(app.session.editor.text() == "abc")
+    }),
+    Test("focus returns to the document after a dialog closes", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(frame(screen, app, ui) == "editor")
+        Application.dispatch(screen, app, ui, Support.text("z"))
+        Assertions.require(app.session.editor.text() == "zabc")
+    }),
+    Test("modified and mark states are shown as text, not only color", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "Mark off"))
+        app.session.editor.replaceSelection("x")
+        Commands.toggleMark(app.session)
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "[Modified]"))
+        Assertions.require(Support.shows(screen, "MODIFIED"))
+        Assertions.require(Support.shows(screen, "MARK ON"))
+    }),
+    Test("pending cleanup diagnostics stay visible", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(opened("a.txt", "abc"))
+        app.session.cleanups = Array(cleanup(IOError {}), cleanup(IOError {}))
+        frame(screen, app, Application.interaction())
+        Assertions.require(Support.shows(screen, "2 publication cleanup failure(s) pending"))
+    }),
+    Test("Unicode and unrepresentable names are shown without changing them", () => {
+        screen: Support.screen(24, 80)
+        name: "\u{754c}\u{e000}.txt"
+        app: Support.app(opened(name, ""))
+        ui: Application.interaction()
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "\u{754c}?.txt"))
+        Assertions.require(Paths.format(app.session.path) == name)
+        shown: Presentation.visible(screen, "\u{754c}\u{754c}\u{754c}", 5)
+        Assertions.require(shown.text == "\u{754c}\u{754c}")
+        Assertions.require(shown.width == 4)
+        combined: Presentation.visible(screen, "e\u{301}x", 1)
+        Assertions.require(combined.text == "e\u{301}")
+        Assertions.require(Presentation.visible(screen, "", 5).width == 0)
+    }),
+    Test("operational Screen errors propagate", () => {
+        app: Support.app(opened("a.txt", "abc"))
+        failing: Support.screen(24, 80)
+        failing.failPut = true
+        Assertions.signals(Error, () => frame(failing, app, Application.interaction()))
+        measuring: Support.screen(24, 80)
+        measuring.failWidth = true
+        ui: Application.interaction()
+        Assertions.signals(Error, () => frame(measuring, app, ui))
+        Assertions.require(ui.target === null)
+    }),
+    Test("hold closes the Screen and reports nothing after a clean Quit", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        collected: collector()
+        Application.hold(app, () => screen, null, (s) => null, collected.notify)
+        Assertions.require(screen.closed)
+        Assertions.require(collected.lines.size() == 0)
+    }),
+    Test("a normal Quit with a retained cleanup failure fails with that Error", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        app.session.cleanups = Array(cleanup(failure), cleanup(IOError {}))
+        collected: collector()
+        observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, null, (s) => null, collected.notify))
+        Assertions.require(observed === failure)
+        Assertions.require(screen.closed)
+        Assertions.require(collected.lines.size() == 2)
+    }),
+    Test("interruption without a cleanup failure stays a cancellation", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        gate: Support.gate()
+        collected: collector()
+        job: (() => Application.hold(app, () => screen, null, (s) => { Support.pending(gate).value() }, collected.notify)).future()
+        Support.until(() => gate.waiting)
+        job.cancel()
+        Assertions.require(Support.isCancelled(job))
+        Assertions.require(screen.closed)
+        Assertions.require(collected.lines.size() == 0)
+        gate.open = true
+    }),
+    Test("interruption with a retained cleanup failure fails with that Error", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        app.session.cleanups = Array(cleanup(failure))
+        gate: Support.gate()
+        collected: collector()
+        job: (() => Application.hold(app, () => screen, null, (s) => { Support.pending(gate).value() }, collected.notify)).future()
+        Support.until(() => gate.waiting)
+        job.cancel()
+        observed: Assertions.signals(IOError, () => job.value())
+        Assertions.require(observed === failure)
+        Assertions.require(screen.closed)
+        Assertions.require(collected.lines.size() == 1)
+        gate.open = true
+    }),
+    Test("a Clipboard close failure propagates after the Screen is closed", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 80)
+        clipboard: Support.clipboard(null, closeFailure: failure)
+        app: Support.app(Document.empty(null))
+        observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, () => clipboard, (s) => null, (lines) => null))
+        Assertions.require(observed === failure)
+        Assertions.require(clipboard.closed)
+        Assertions.require(screen.closed)
+        Assertions.require(app.clipboard === null)
+    }),
+    Test("a failed Clipboard acquisition still restores the Screen", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, () => { failure.signal() }, (s) => null, (lines) => null))
+        Assertions.require(observed === failure)
+        Assertions.require(screen.closed)
+    }),
+    Test("a body failure keeps its Error and still reports cleanup diagnostics", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        app.session.cleanups = Array(cleanup(IOError {}))
+        collected: collector()
+        observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, null, (s) => { failure.signal() }, collected.notify))
+        Assertions.require(observed === failure)
+        Assertions.require(screen.closed)
+        Assertions.require(collected.lines.size() == 1)
+    }),
+    Test("a Screen close failure is not hidden", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 80)
+        screen.failClose = failure
+        app: Support.app(Document.empty(null))
+        observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, null, (s) => null, (lines) => null))
+        Assertions.require(observed === failure)
+    })
+)
+tests.freeze()

@@ -1,0 +1,10 @@
+test-manifest-version = 1
+
+[groups]
+default = [
+    "tests/ArgumentsTest.protos",
+    "tests/DocumentTest.protos",
+    "tests/PersistenceTest.protos",
+    "tests/CommandsTest.protos",
+    "tests/PresentationTest.protos"
+]

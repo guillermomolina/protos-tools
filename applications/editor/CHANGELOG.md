@@ -1,0 +1,138 @@
+# Changelog
+
+All notable changes to the ProtosEdit are recorded here.
+
+## 0.1.0 - 2026-12-13
+
+Initial implementation (TOOL019).
+
+### Added
+
+- Application name ProtosEdit, with the repository-local `bin/pedit`
+  launch command and ordinary package identity `protosedit`.
+
+- Ordinary package `protosedit` run with `protos run Main` from its
+  package root, with matching `package.toml` and `protos.lock`.
+- Guest arguments: one optional portable relative file, `--`, `--help`, and
+  the paired `--clipboard-socket`/`--clipboard-seat` options. Invalid
+  arguments fail with status 1 before any terminal is acquired.
+- Explicit bootstrap authority: Filesystem and Entropy are passed from
+  `Main` to the application only when the host granted them.
+- Editing through the public Editor model and presentation: Unicode
+  graphemes, undo/redo, line numbers, highlighting, selection and scrolling.
+- Exact persistence: strict UTF-8 with every leading U+FEFF preserved, CR,
+  LF, CRLF, tabs and final terminators kept byte for byte.
+- Opening that refuses absent-looking failures, non-regular entries, invalid
+  UTF-8 and files over 1 MiB without touching the current document.
+- Safe Save and Save As through `Files.publishBytes`, with expected-content
+  replacement, exclusive creation, receipt custody across cancellation,
+  retained cleanup failures and post-failure conflict observation offering
+  Reload, Save As or Cancel.
+- Commands: New, Open, Save, Save As, Reload, Find, Find next, Replace, Go to
+  line, Set/Clear mark, Copy, Cut, Paste, Undo, Redo, System Copy, System
+  Paste and Quit, from an Escape menu with pagination and unavailable
+  entries marked.
+- Save / Discard / Cancel confirmation before New, Open, Reload and Quit on
+  a modified document; Escape never discards.
+- Single-line Unicode prompts over temporary Editors.
+- Optional Wayland clipboard served between terminal polls.
+- Cooperative interruption through `--cooperative-interrupt`, with terminal
+  restoration on every ordinary exit path.
+- Protos tests for arguments, documents, persistence policy, commands and
+  presentation, and a real-PTY acceptance harness.
+- README, four tutorials and two example files.
+
+### Fixed before first validation
+
+- Arrays are built with `std:collections/array` (Arrays have fixed length);
+  long Strings are composed in bounded blocks.
+- Typing, Enter, Tab, Paste and Replace are checked against the 1 MiB limit
+  before editing, so a refused edit keeps the session; other edit failures
+  keep their category.
+- Every publication cleanup failure is retained across saves and document
+  changes, shown on screen, reported on exit and prevails over interruption.
+- Opening a non-regular initial entry fails with a diagnostic instead of an
+  invalid Error signal; files reported above 1 MiB are refused before
+  reading.
+- Errors are described by their category only; a conflict describes only the
+  attempt that observed it.
+- Go to line accepts any number of digits and leading zeros; Find checks
+  grapheme boundaries before comparing.
+- The duplicated line/column computation was removed (the editor
+  presentation shows it); the status line shows Clean, New, Saved or
+  Modified.
+- Actions are taken only on the geometry that was drawn; confirmations are
+  activated only after a successful draw and presentation; Save is not
+  offered without Filesystem and Entropy; prompts never contain line
+  terminators.
+- The PTY harness uses an explicit terminal type and its terminfo keys,
+  persistent libvterm screen observation, predicate transitions and compound
+  save postconditions. Menu navigation, Save As, confirmations and resize
+  checks synchronize on reconstructed rows rather than raw phase-byte searches.
+- PTY, stdout and stderr evidence is logged incrementally, alongside
+  `progress.log`, `screen.txt` and `failure-screen.txt`; failed expectations
+  trigger bounded diagnostic cleanup without losing their original error.
+  Raw bytes, file effects, status and termios remain independent evidence.
+- Focal runs distinguish `SKIPPED` exclusions from selected `NOT RUN`
+  prerequisites and `FAIL`; empty selections fail. External validation
+  uses standard-library ctypes and system libvterm 0.3.x (`libvterm.so.0`),
+  exclusively external validation infrastructure. The uv requirements file
+  is comment-only; no third-party Python packages are needed.
+  The observer covers known output, not complete xterm compatibility.
+- The maintainer observed Native 136/136 tests on Protos 0.4.287-SNAPSHOT
+  (`a5e9e157f73d519949a0bbfe4d4f9139e90ce033`), 25/25 former Python
+  observer tests and full Native PTY results of 26 PASS, six observer-related
+  FAIL and one unexecuted Wayland scenario without a dedicated compositor.
+- Replaced the former backend that ignored CSI S/T region scrolling with
+  public libvterm APIs, explicit native ownership and per-row UTF-8 snapshots.
+  All 25 former regressions remain, with 13 added regressions. Optional
+  `replay_terminal_evidence.py` reconstructs the six historical failure
+  boundaries, including scenario 32's actual resizes; it never launches
+  Protos or establishes live application acceptance.
+- The libvterm observer passed 38/38 tests, six historical replays and six
+  corrective Native PTY focal scenarios. The latest full Native PTY run
+  recorded 31 PASS, one FAIL (33, `QRa` instead of `Ra`) and one NOT RUN
+  (26, Wayland). Final integrated validation was pending at that intermediate checkpoint.
+- Validation is exclusively Native. The repository Makefile centralizes
+  environment setup, Protos tests, observer tests and real-PTY acceptance.
+  The first release is `0.1.0`.
+- Scenario 33's historical `QRa` failure also reproduced through the
+  Native-only Makefile. Diagnostic holds of 0.25, 1 and 2 seconds after Q
+  all passed; a fixed hold still supplies no deterministic acknowledgement
+  that the ignored event was dispatched before geometry recovery.
+- Removed unsynchronized Q from live scenario 33 and Enter from live
+  scenario 32. Their PTY assertions retain visible refusal, geometry
+  recovery, subsequent editing/save or confirmation/cancellation/discard,
+  exact file bytes, normal exit and terminal restoration. They no longer
+  claim to demonstrate consumption of ignored events. No artificial delays,
+  retries, flushing, forced redraws or production changes were added.
+- Added two deterministic Presentation tests: editor recovery dispatches Q
+  while unfit without changing text, selection, revision or clean state,
+  then verifies R, exactly one revision increment and Undo; confirmation
+  recovery dispatches Enter while unfit without changing the dirty document,
+  publication baseline or publication calls, then verifies recovery and
+  Escape cancellation. All existing 136 tests remain (138 total), alongside
+  38 observer tests and 33 PTY scenarios. These additions and corrected live
+  scenarios subsequently passed final Native validation.
+
+## Final release validation
+
+Final integrated Native validation completed on 2026-12-13:
+
+- Protos test suite: PASS (138-test inventory).
+- libvterm observer: 38/38 PASS.
+- Live Native PTY acceptance: 33/33 PASS.
+- KDE Plasma Wayland clipboard: PASS.
+- No failed, skipped or unexecuted acceptance scenarios.
+- `PROTOS_TOOLS_CHECK_ALL=PASS`.
+
+Validated using Protos Native 0.4.287-SNAPSHOT, product revision
+`a5e9e157f73d519949a0bbfe4d4f9139e90ce033`.
+
+The final PTY evidence is recorded locally under
+`results/local/validation/editor-pty-native-20261213-131831`.
+
+The initial release remains a single-document terminal editor.
+Permanent menus, mouse interaction, window management, scrollbars
+and performance improvements are outside this release's scope.
+No performance benchmark or full terminal compatibility is claimed.

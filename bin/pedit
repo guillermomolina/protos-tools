@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+# ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+# DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+# OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+# ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+# READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+# IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+# "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+# LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+# OBTAINED AT THE FOLLOWING WEB SITE:
+# https://github.com/guillermomolina/protos-tools
+#
+# Software distributed under the License is distributed on an "AS IS" basis,
+# WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+# the specific language governing rights and limitations under the License.
+
+main() {
+    local repo root socket
+    local -a arguments=()
+    local -a clipboard=()
+
+    repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || return 1
+
+    case $# in
+        0)
+            root="$(pwd -P)"
+            ;;
+        1)
+            if [[ "$1" == "--help" ]]; then
+                echo "Usage: pedit [file]"
+                return 0
+            fi
+            root="$(cd -- "$(dirname -- "$1")" && pwd -P)" || return 1
+            arguments=(-- "$(basename -- "$1")")
+            ;;
+        *)
+            echo "Usage: pedit [file]" >&2
+            return 1
+            ;;
+    esac
+
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        socket="$WAYLAND_DISPLAY"
+
+        if [[ "$socket" != /* ]]; then
+            socket="${XDG_RUNTIME_DIR:?}/$socket"
+        fi
+
+        clipboard=(
+            "--clipboard-socket=$socket"
+            "--clipboard-seat=seat0"
+        )
+    fi
+
+    cd "$repo/applications/editor" || return 1
+
+    exec "${PROTOS:-$HOME/.local/bin/protos}" run \
+        --cooperative-interrupt \
+        --allow-library ncursesw=libncursesw.so.6 \
+        --allow-library libc=libc.so.6 \
+        --allow-filesystem="$root" \
+        --filesystem-mode=reinforced \
+        --assure-filesystem-ordinary-access-profile \
+        --allow-entropy \
+        Main \
+        "${clipboard[@]}" \
+        "${arguments[@]}"
+}
+
+main "$@"

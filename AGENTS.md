@@ -165,7 +165,15 @@ the entry and are consumed through process.args(). Application arguments
 cannot grant or assert host authority.
 
 The Editor must not introduce a bundled command, privileged bootstrap,
-custom application launcher, package installer or private runtime path.
+package installer or private runtime path.
+
+Ordinary shell launch scripts in bin/ are permitted. They invoke the
+existing public package execution route with explicit host grants,
+preserve argument boundaries and propagate process status.
+
+Scripts must document their authority policy. They must not introduce
+alternative execution mechanisms, implicit guest authority, capability
+bypasses or application functionality outside Protos.
 
 Editor implementation remains subject to TOOL019 and delivery of its
 upstream prerequisites. D296 owns general standalone filesystem
@@ -184,7 +192,11 @@ Prefer complete focal validation for the affected behavior.
 Perform final integrated validation before publication when executable
 applications exist.
 
-Validate actual application behavior on JVM and Native distributions.
+Validate actual application behavior exclusively on Native distributions.
+
+The main Protos repository owns JVM/Native runtime compatibility validation.
+Protos Tools has no JVM application acceptance path. Use the repository
+Makefile; final integrated validation is `make check-all`.
 
 Use real PTY acceptance for terminal behavior, restoration, interaction and
 interruption where appropriate.

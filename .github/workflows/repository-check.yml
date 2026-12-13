@@ -31,6 +31,7 @@ jobs:
             README.md \
             LICENSE.TXT \
             AGENTS.md \
+            Makefile \
             CONTRIBUTING.md \
             .gitignore \
             .gitattributes \
@@ -43,6 +44,81 @@ jobs:
             fi
           done
           exit "$missing"
+
+      # Static structure only: these checks do not run the Editor and are not
+      # functional tests. Functional CI needs an identified, reproducible
+      # Protos distribution built from a known revision; until one is
+      # available through this repository's mechanisms, Editor validation
+      # is performed by the maintainer (see applications/editor/README.md).
+      - name: Verify Editor package structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          editor=applications/editor
+          for file in \
+            package.toml protos.lock LICENSE.TXT README.md CHANGELOG.md tests.toml \
+            Main/module.protos \
+            Application/module.protos Application/Arguments.protos \
+            Application/Document.protos Application/Persistence.protos \
+            Application/Commands.protos Application/Presentation.protos \
+            tests/ArgumentsTest.protos tests/DocumentTest.protos \
+            tests/PersistenceTest.protos tests/CommandsTest.protos \
+            tests/PresentationTest.protos tests/Support.protos \
+            acceptance/editor_pty.py acceptance/README.md \
+            acceptance/requirements.txt acceptance/terminal_observation.py \
+            acceptance/test_terminal_observation.py \
+            acceptance/replay_terminal_evidence.py \
+            tutorials/01-getting-started.md tutorials/02-editing-and-navigation.md \
+            tutorials/03-saving-files-safely.md tutorials/04-clipboard-and-interruption.md \
+            examples/hello.protos examples/unicode.protos
+          do
+            if [ ! -f "$editor/$file" ]; then
+              echo "::error file=$editor/$file::Required Editor file is missing"
+              missing=1
+            fi
+          done
+          if ! cmp -s LICENSE.TXT "$editor/LICENSE.TXT"; then
+            echo "::error file=$editor/LICENSE.TXT::Differs from the repository LICENSE.TXT"
+            missing=1
+          fi
+          if ! grep -qx 'id = "protosedit"' "$editor/package.toml"; then
+            echo "::error file=$editor/package.toml::Unexpected package id"
+            missing=1
+          fi
+          if ! grep -qx 'root workspace "protosedit"' "$editor/protos.lock"; then
+            echo "::error file=$editor/protos.lock::Lock root does not match the package id"
+            missing=1
+          fi
+          exit "$missing"
+
+      - name: Verify license notices and absence of Java sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          notice="$(sed -n '/^PART 5: NOTICE$/,/^PART 6:/p' LICENSE.TXT \
+            | sed '1d;$d' | tr '\n\r\t' '   ' | tr -s ' ' | sed 's/^ *//;s/ *$//')"
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              *.java)
+                echo "::error file=$file::Java source files are not permitted"
+                failed=1
+                ;;
+              applications/*.protos|applications/*.py)
+                source="$(sed 's/^[[:space:]]*\(\/\/\|#\)[[:space:]]*//' "$file" \
+                  | tr '\n\r\t' '   ' | tr -s ' ' | sed 's/^ *//;s/ *$//')"
+                case "$source" in
+                  *"$notice"*) ;;
+                  *)
+                    echo "::error file=$file::Missing the complete Adaptive Public License notice"
+                    failed=1
+                    ;;
+                esac
+                ;;
+            esac
+          done < <(git ls-files -z)
+          exit "$failed"
 
       - name: Check whitespace errors
         shell: bash
