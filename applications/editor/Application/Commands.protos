@@ -16,7 +16,8 @@
 
 //! The Editor's commands over one application record `app`:
 //!
-//!     { session; clipboard; fs; entropy; io; lastQuery; running }
+//!     { documents; session; shared; clipboard; fs; entropy; io; running }
+//! An empty application has no active document.
 //!
 //! `session` is the current Document session, `clipboard` an explicitly
 //! opened Clipboard or null, `fs`/`entropy` the bootstrap capabilities or
@@ -27,66 +28,40 @@
 
 Graphemes: import("std:text/graphemes")
 Paths: import("std:io/paths")
+Arrays: import("std:collections/array")
 Document: import("./Document.protos")
+Documents: import("./Documents.protos")
 Persistence: import("./Persistence.protos")
-
-/// The command menu in display order: { id; label }.
-menu: Array(
-    { id: "new"; label: "New" }.freeze(),
-    { id: "open"; label: "Open..." }.freeze(),
-    { id: "save"; label: "Save" }.freeze(),
-    { id: "saveAs"; label: "Save As..." }.freeze(),
-    { id: "reload"; label: "Reload" }.freeze(),
-    { id: "find"; label: "Find..." }.freeze(),
-    { id: "findNext"; label: "Find next" }.freeze(),
-    { id: "replace"; label: "Replace..." }.freeze(),
-    { id: "gotoLine"; label: "Go to line..." }.freeze(),
-    { id: "mark"; label: "Set mark" }.freeze(),
-    { id: "copy"; label: "Copy" }.freeze(),
-    { id: "cut"; label: "Cut" }.freeze(),
-    { id: "paste"; label: "Paste" }.freeze(),
-    { id: "undo"; label: "Undo" }.freeze(),
-    { id: "redo"; label: "Redo" }.freeze(),
-    { id: "systemCopy"; label: "System Copy" }.freeze(),
-    { id: "systemPaste"; label: "System Paste" }.freeze(),
-    { id: "quit"; label: "Quit" }.freeze()
-).freeze()
-
-/// The menu label of `id` in the current state.
-label: (app, id) => {
-    text: id
-    for(entry in menu) {
-        if(entry.id == id) { text = entry.label }
-    }
-    if((id == "mark") && app.session.mark) { text = "Clear mark" }
-    text
-}
 
 /// Whether command `id` can run now. Unavailable commands are shown
 /// distinctly and are never activated.
 available: (app, id) => {
     session: app.session
-    selection: Document.range(session.editor)
-    selected: selection.start != selection.end
     answer: true
-    if((id == "save") || (id == "saveAs")) {
-        answer = (app.fs !== null) && (app.entropy !== null)
+    if(session === null) {
+        answer = (id == "new") || (id == "quit") ||
+            ((id == "open") && (app.fs !== null))
+    } else {
+        selection: Document.range(session.editor)
+        selected: selection.start != selection.end
+        if((id == "save") || (id == "saveAs")) {
+            answer = (app.fs !== null) && (app.entropy !== null)
+        }
+        if(id == "open") { answer = app.fs !== null }
+        if(id == "reload") {
+            answer = (app.fs !== null) && (session.path !== null) &&
+                (session.original !== null)
+        }
+        if(id == "findNext") { answer = session.lastQuery !== null }
+        if((id == "copy") || (id == "cut")) { answer = selected }
+        if(id == "paste") { answer = app.shared.clip !== null }
+        if(id == "systemPaste") { answer = app.clipboard !== null }
+        if(id == "systemCopy") {
+            answer = (app.clipboard !== null) && selected
+        }
     }
-    if(id == "open") { answer = app.fs !== null }
-    if(id == "reload") {
-        answer = (app.fs !== null) && (session.path !== null) && (session.original !== null)
-    }
-    if(id == "findNext") { answer = app.lastQuery !== null }
-    if((id == "copy") || (id == "cut")) { answer = selected }
-    if(id == "paste") { answer = session.clip !== null }
-    if(id == "systemPaste") { answer = app.clipboard !== null }
-    if(id == "systemCopy") { answer = (app.clipboard !== null) && selected }
     answer
 }
-
-/// Whether `id` replaces or leaves the document and so needs a visible
-/// Save / Discard / Cancel confirmation when the document is dirty.
-destructive: (id) => (id == "new") || (id == "open") || (id == "reload") || (id == "quit")
 
 /// The visible refusal of an edit whose result would exceed the limit.
 limitRefusal: "Not changed: the document would exceed its 1 MiB limit"
@@ -276,7 +251,7 @@ toggleMark: (session) => {
 
 /// Copies the exact selected interval to the internal clipboard.
 copy: (session) => {
-    session.clip = Document.selectedText(session.editor)
+    session.shared.clip = Document.selectedText(session.editor)
     session.mark = false
     Document.report(session, "Copied")
 }
@@ -285,7 +260,7 @@ copy: (session) => {
 cut: (session) => {
     text: Document.selectedText(session.editor)
     session.editor.replaceSelection("")
-    session.clip = text
+    session.shared.clip = text
     session.mark = false
     Document.report(session, "Cut")
 }
@@ -306,10 +281,10 @@ insert: (session, text, what) => {
 
 /// Pastes the internal clipboard.
 paste: (session) => {
-    if(session.clip === null) {
+    if(session.shared.clip === null) {
         Document.report(session, "The internal clipboard is empty")
     } else {
-        insert(session, session.clip, "Pasted")
+        insert(session, session.shared.clip, "Pasted")
     }
     session
 }
@@ -369,10 +344,10 @@ redo: (session) => {
 
 // ---- Documents ----------------------------------------------------------
 
-/// Replaces the document with a new untitled one with empty history.
+/// Adds an independent untitled document with empty history.
 newDocument: (app) => {
-    app.session = Document.succeed(app.session, Document.empty(null))
-    Document.report(app.session, "New document")
+    session: Documents.add(app, Document.empty(null))
+    Document.report(session, "New document")
     app
 }
 
@@ -385,49 +360,124 @@ promptPath: (text) => {
     path
 }
 
-/// Opens `path`; the current document is replaced only after the new one
-/// was completely built. Answers whether it was replaced.
+/// Activates an existing exact path, or opens a new document.
+/// An unsuccessful read leaves every existing session unchanged.
 openDocument: (app, path) => {
-    replaced: false
+    opened: false
     if(app.fs === null) {
-        Document.report(app.session, "Opening files requires a host --allow-filesystem grant")
+        Documents.report(app,
+            "Opening files requires a host --allow-filesystem grant")
     } else {
-        result: Persistence.open(app.io, app.fs, path)
-        if(result.session === null) {
-            Document.report(app.session, result.problem, diagnostic: result.error)
+        existing: Documents.findPath(app, path)
+        if(existing !== null) {
+            Documents.activate(app, existing)
+            opened = true
         } else {
-            app.session = Document.succeed(app.session, result.session)
-            replaced = true
+            result: Persistence.open(app.io, app.fs, path)
+            if(result.session === null) {
+                Documents.report(app, result.problem,
+                    diagnostic: result.error)
+            } else {
+                Documents.add(app, result.session)
+                opened = true
+            }
         }
     }
-    replaced
+    opened
 }
 
-/// Reloads the associated file, discarding the in-memory text.
-reload: (app) => openDocument(app, app.session.path)
+/// Reloads the exact associated document with a fresh model.
+/// Only its presentation membership needs to be re-registered.
+reload: (app, target: null) => {
+    session: target
+    if(session === null) { session = app.session }
+    reloaded: false
+    if(session !== null) {
+        index: Documents.indexOf(app, session)
+        (index >= 0).ifFalse(() => Error().signal())
+        if((app.fs !== null) && (session.path !== null) &&
+           (session.original !== null)) {
+            result: Persistence.open(app.io, app.fs, session.path)
+            if(result.session === null) {
+                Document.report(session, result.problem,
+                    diagnostic: result.error)
+            } else {
+                next: result.session
+                session.editor = next.editor
+                session.path = next.path
+                session.original = next.original
+                session.saved = next.saved
+                session.mark = next.mark
+                session.status = next.status
+                session.diagnostic = next.diagnostic
+                session.conflict = next.conflict
 
-/// Saves to the associated Path. Answers "needsName" for an untitled
-/// document, "unavailable" without Filesystem and Entropy, otherwise
-/// whether this attempt was published.
-save: (app) => {
-    answer: "needsName"
-    session: app.session
-    if(!available(app, "save")) {
-        answer = "unavailable"
-        Document.report(session, "Save is unavailable without Filesystem and Entropy grants")
+                app.documents = Arrays.append(
+                    Arrays.removeAt(app.documents, index), session)
+                reloaded = true
+            }
+        }
+    }
+    reloaded
+}
+
+/// Closes an exact document only when it is clean or its discard
+/// has been explicitly authorized. This operation never saves.
+closeDocument: (app, session, discard: false) => {
+    (Documents.indexOf(app, session) >= 0).ifFalse(() => Error().signal())
+    closed: !Document.dirty(session) || (discard === true)
+    if(closed) {
+        Documents.remove(app, session)
+    }
+    closed
+}
+
+/// Saving requires both explicit capabilities.
+canSave: (app) => (app.fs !== null) && (app.entropy !== null)
+
+/// Saves the exact member, defaulting to the active document.
+/// Never changes document activation.
+save: (app, target: null) => {
+    session: target
+    if(session === null) { session = app.session }
+    answer: "unavailable"
+    if(session === null) {
+        Documents.report(app, "Save requires an active document")
     } else {
-        if(session.path !== null) {
-            exclusive: session.original === null
-            result: Persistence.save(app.io, session, app.fs, app.entropy, session.path, exclusive)
-            answer = result.published
+        (Documents.indexOf(app, session) >= 0).ifFalse(() => Error().signal())
+        if(!canSave(app)) {
+            Document.report(session,
+                "Save is unavailable without Filesystem and Entropy grants")
+        } else {
+            answer = "needsName"
+            if(session.path !== null) {
+                result: Persistence.save(app.io, session, app.fs,
+                    app.entropy, session.path, session.original === null)
+                answer = result.published
+            }
         }
     }
     answer
 }
 
-/// Saves to a new destination; never replaces an existing entry. The
-/// association changes only after observed publication.
-saveAs: (app, path) => {
-    result: Persistence.save(app.io, app.session, app.fs, app.entropy, path, true)
-    result.published
+/// Saves the exact member to a new destination.
+/// Refuses another open exact path before publication.
+saveAs: (app, path, target: null) => {
+    session: target
+    if(session === null) { session = app.session }
+    published: false
+    if(session !== null) {
+        (Documents.indexOf(app, session) >= 0).ifFalse(() => Error().signal())
+        session.conflict = false
+        existing: Documents.findPath(app, path)
+        if((existing !== null) && (existing !== session)) {
+            Document.report(session,
+                "Not saved: destination is already open in another document")
+        } else {
+            result: Persistence.save(app.io, session, app.fs,
+                app.entropy, path, true)
+            published = result.published
+        }
+    }
+    published
 }

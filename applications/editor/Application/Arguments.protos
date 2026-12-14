@@ -28,6 +28,7 @@ Document: import("./Document.protos")
 
 socketOption: "--clipboard-socket="
 seatOption: "--clipboard-seat="
+mouseOption: "--mouse="
 
 // True when `text` begins with `prefix`, compared scalar by scalar.
 startsWith: (text, prefix) => {
@@ -73,7 +74,8 @@ relativePath: (text) => {
 }
 
 /// Parses the guest argument Array `args`. Answers a fresh frozen record with
-/// `help`, `file` (text), `path` (Path or null), `socket`, `seat` and `error`
+/// `help`, `file` (text), `path` (Path or null), `socket`, `seat`,
+/// `mouse`, `keys` and `error`
 /// (null or a one-line diagnostic). No argument is trimmed or normalized.
 parse: (args) => {
     help: false
@@ -81,6 +83,7 @@ parse: (args) => {
     path: null
     socket: null
     seat: null
+    mouse: null
     error: null
     operands: false
     for(argument in args) {
@@ -113,7 +116,18 @@ parse: (args) => {
                                     seat = suffix(argument, seatOption.size())
                                 }
                             } else {
-                                error = "unknown option: " + argument
+                                if(startsWith(argument, mouseOption)) {
+                                    if(mouse !== null) {
+                                        error = "repeated option: --mouse"
+                                    } else {
+                                        mouse = suffix(argument, mouseOption.size())
+                                        if((mouse != "none") && (mouse != "buttons") && (mouse != "drag")) {
+                                            error = "--mouse must be none, buttons or drag"
+                                        }
+                                    }
+                                } else {
+                                    error = "unknown option: " + argument
+                                }
                             }
                         }
                     }
@@ -140,12 +154,17 @@ parse: (args) => {
             error = "the file must be a nonempty portable relative path"
         }
     }
+    if(mouse === null) { mouse = "drag" }
+    keys: "desktop"
+    if(mouse != "drag") { keys = "basic" }
     {
         help: help
         file: file
         path: path
         socket: socket
         seat: seat
+        mouse: mouse
+        keys: keys
         error: error
     }.freeze()
 }
@@ -172,6 +191,9 @@ helpLines: Array(
     "  --help                      Show this help and exit.",
     "  --clipboard-socket=<path>   Wayland socket for System Copy/Paste.",
     "  --clipboard-seat=<name>     Wayland seat; required with the socket.",
+    "  --mouse=drag                Drag mouse and desktop keys (default).",
+    "  --mouse=buttons             Button mouse and basic keys.",
+    "  --mouse=none                Keyboard-only, basic keys.",
     "  --                          End of options; the next argument is the file.",
     "",
     "The file is a portable relative path inside the --allow-filesystem root.",

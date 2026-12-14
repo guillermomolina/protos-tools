@@ -34,6 +34,48 @@ tests: Array(
         Assertions.require(parsed.path === null)
         Assertions.require(parsed.socket === null)
     }),
+    Test("TOOL020 defaults to drag and desktop keys", () => {
+        parsed: parse()
+        Assertions.require(parsed.error === null)
+        Assertions.require(parsed.mouse == "drag")
+        Assertions.require(parsed.keys == "desktop")
+    }),
+    Test("TOOL020 admits explicit drag buttons and keyboard-only profiles", () => {
+        drag: parse("--mouse=drag")
+        buttons: parse("--mouse=buttons")
+        keyboard: parse("--mouse=none")
+
+        Assertions.require(drag.error === null)
+        Assertions.require(drag.mouse == "drag")
+        Assertions.require(drag.keys == "desktop")
+
+        Assertions.require(buttons.error === null)
+        Assertions.require(buttons.mouse == "buttons")
+        Assertions.require(buttons.keys == "basic")
+
+        Assertions.require(keyboard.error === null)
+        Assertions.require(keyboard.mouse == "none")
+        Assertions.require(keyboard.keys == "basic")
+    }),
+    Test("TOOL020 refuses invalid or repeated input profiles", () => {
+        for(value in Array("", "auto", "DRAG", "none ", "hover", "basic")) {
+            Assertions.require(rejected(parse("--mouse=" + value)))
+        }
+        Assertions.require(rejected(parse("--mouse")))
+        Assertions.require(rejected(parse("--mouse=drag", "--mouse=drag")))
+        Assertions.require(rejected(parse("--mouse=none", "--mouse=buttons")))
+    }),
+    Test("TOOL020 respects operand boundaries for mouse arguments", () => {
+        parsed: parse("--mouse=none", "notes.txt")
+        Assertions.require(parsed.error === null)
+        Assertions.require(parsed.file == "notes.txt")
+        Assertions.require(parsed.mouse == "none")
+
+        literal: parse("--", "--mouse=none")
+        Assertions.require(literal.error === null)
+        Assertions.require(literal.file == "--mouse=none")
+        Assertions.require(literal.mouse == "drag")
+    }),
     Test("--help is recognized and needs no authority", () => {
         parsed: parse("--help")
         Assertions.require(parsed.help)

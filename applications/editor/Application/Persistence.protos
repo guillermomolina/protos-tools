@@ -248,7 +248,7 @@ save: (io, session, fs, entropy, target, exclusive) => {
                     session.saved = snapshot
                 }
                 if(outcome.cleanupError !== null) {
-                    session.cleanups = Arrays.append(session.cleanups, {
+                    session.shared.cleanups = Arrays.append(session.shared.cleanups, {
                         error: outcome.cleanupError
                         stagingPath: outcome.stagingPath
                         published: outcome.published
@@ -297,7 +297,7 @@ save: (io, session, fs, entropy, target, exclusive) => {
 }
 
 /// One line per retained cleanup diagnostic, in the order they occurred.
-cleanupNotices: (session) => Arrays.map(session.cleanups, (cleanup) => {
+cleanupNotices: (shared) => Arrays.map(shared.cleanups, (cleanup) => {
     published: "the file was not published"
     if(cleanup.published) { published = "the file was published" }
     staging: "no staging path was reported"

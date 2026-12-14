@@ -350,12 +350,15 @@ clipboard: (selection, failure: null, closeFailure: null) => {
 /// An app record for Commands and Application tests.
 app: (session, io: null, fs: null, entropy: null, clipboard: null) => {
     {
+        documents: Array(session)
         session: session
+        shared: session.shared
+        status: "Ready"
+        diagnostic: null
         clipboard: clipboard
         fs: fs
         entropy: entropy
         io: io
-        lastQuery: null
         running: true
     }
 }

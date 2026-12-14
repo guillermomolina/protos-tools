@@ -16,9 +16,10 @@
 
 //! Application state of one edited document that the Editor model does not
 //! own: its association, its exact publication baseline, the saved text that
-//! defines dirtiness, the mark, the internal clipboard, the last operation's
-//! report and every unresolved publication cleanup diagnostic. Text,
-//! selection, Unicode and history stay in the model.
+//! defines dirtiness, the mark, search and the last operation's report.
+//! The internal clipboard and unresolved publication cleanup diagnostics
+//! belong to shared application state. Text, selection, Unicode and history
+//! stay in the model.
 
 Model: import("std:ui/editor")
 Editor: Model.Editor
@@ -27,11 +28,19 @@ Arrays: import("std:collections/array")
 /// The inclusive UTF-8 bound of a document, equal to the Editor model's.
 limit: 1048576
 
+/// Fresh application-wide state, independent of document lifetime.
+sharedState: () => {
+    {
+        clip: null
+        cleanups: Array()
+    }
+}
+
 /// Answers a fresh session. `path` is a Path or null, `original` the exact
 /// Bytes last read or published at `path` (null while no file is known to
-/// exist there) and `saved` the String those Bytes denote. `cleanups` is an
-/// ordinary Array of { error; stagingPath; published; path } records, one
-/// per publication whose cleanup failed; it is never pruned.
+/// exist there) and `saved` the String those Bytes denote.
+/// Shared cleanup diagnostics are ordinary records containing error,
+/// stagingPath, published and path, one per failed publication cleanup.
 create: (editor, path, original, saved) => {
     {
         editor: editor
@@ -39,11 +48,11 @@ create: (editor, path, original, saved) => {
         original: original
         saved: saved
         mark: false
-        clip: null
+        lastQuery: null
         status: "Ready"
         diagnostic: null
         conflict: false
-        cleanups: Array()
+        shared: sharedState()
     }
 }
 
@@ -51,11 +60,10 @@ create: (editor, path, original, saved) => {
 /// `path` is null). Nothing exists at the destination yet.
 empty: (path) => create(Editor(""), path, null, "")
 
-/// Carries the application-wide state that outlives one document (internal
-/// clipboard and every unresolved cleanup diagnostic) into `next`.
+/// Associates a document with the same application-wide state.
+/// Sharing is by identity, not a copy of the current values.
 succeed: (previous, next) => {
-    next.clip = previous.clip
-    next.cleanups = previous.cleanups
+    next.shared = previous.shared
     next
 }
 
