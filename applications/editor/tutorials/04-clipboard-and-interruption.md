@@ -2,7 +2,7 @@
 
 ## System clipboard
 
-The internal clipboard needs nothing. To exchange text with other programs
+The internal clipboard needs nothing and is shared between documents. To exchange text with other programs
 through a Wayland compositor, name its socket and seat **after** `Main`:
 
 ```sh
@@ -19,8 +19,8 @@ The compositor must offer `ext_data_control_manager_v1`. Nothing is
 detected from the environment: the shell expands the variable, the Editor
 receives a plain path.
 
-Select text, Escape → **System Copy**: `Copied to the system clipboard`.
-Escape → **System Paste** inserts the system clipboard as one edit.
+Select text, Edit / **System Copy**: `Copied to the system clipboard`.
+Edit / **System Paste** inserts the system clipboard as one edit.
 
 - `The system clipboard has no selection` means there is none; an empty
   selection pastes nothing but is still a paste.

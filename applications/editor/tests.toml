@@ -4,6 +4,8 @@ test-manifest-version = 1
 default = [
     "tests/ArgumentsTest.protos",
     "tests/DocumentTest.protos",
+    "tests/DocumentsTest.protos",
+    "tests/DesktopTest.protos",
     "tests/PersistenceTest.protos",
     "tests/CommandsTest.protos",
     "tests/PresentationTest.protos"

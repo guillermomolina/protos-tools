@@ -18,9 +18,20 @@
 import unittest
 
 from terminal_observation import TerminalObservation
-from editor_pty import (FAIL, NOT_RUN, PASS, SKIPPED, LABELS, confirmation_region,
-                        editing, menu_region, saved_state, selected, selected_entry,
-                        successful_results)
+from editor_pty import (
+    FAIL, NOT_RUN, PASS, SKIPPED, selected, successful_results,
+    active_tab as desktop_active_tab,
+    editing as desktop_editing,
+    saved_state as desktop_saved_state,
+    selected_entry as desktop_selected_entry,
+    confirmation_region as desktop_confirmation_region,
+    button_labels as desktop_button_labels,
+    prompt_region as desktop_prompt_region,
+)
+from replay_terminal_evidence import (
+    LABELS, confirmation_region, editing, menu_region,
+    saved_state, selected_entry,
+)
 
 
 HEADING = "Commands  Up/Down, Enter runs, Esc closes"
@@ -355,6 +366,184 @@ class LibvtermTests(unittest.TestCase):
         first.close()
         second.feed(b"!")
         self.assertEqual(second.snapshot()[0].rstrip(), "second!")
+
+
+class DesktopObservationTests(unittest.TestCase):
+    def screen(self, *body, status="Saved | Mark off | Saved a.txt",
+               heading=" File  Edit  Search  View  Window  Help "):
+        observer = TerminalObservation(12, 100)
+        self.addCleanup(observer.close)
+
+        rows = [heading] + list(body)
+
+        for index, row in enumerate(rows, 1):
+            observer.feed(
+                ("\x1b[%d;1H" % index + row).encode("utf-8")
+            )
+
+        observer.feed(
+            ("\x1b[12;1H" + status).encode("utf-8")
+        )
+
+        return observer
+
+    def test_desktop_save_requires_exact_clean_active_tab(self):
+        clean = self.screen("*a.txt x| b.txt x|")
+        self.assertTrue(
+            desktop_saved_state(clean.snapshot(), "a.txt")
+        )
+
+        dirty = self.screen("** a.txt x| b.txt x|")
+        self.assertFalse(
+            desktop_saved_state(dirty.snapshot(), "a.txt")
+        )
+
+        inactive = self.screen(" a.txt x|*b.txt x|")
+        self.assertFalse(
+            desktop_saved_state(inactive.snapshot(), "a.txt")
+        )
+
+    def test_desktop_saved_status_does_not_match_another_path(self):
+        observer = self.screen(
+            "*a.txt x|",
+            status="Saved | Mark off | Saved b.txt",
+        )
+
+        self.assertFalse(
+            desktop_saved_state(observer.snapshot(), "a.txt")
+        )
+
+    def test_desktop_selected_save_with_function_key(self):
+        observer = self.screen(
+            "|> Save       F2|",
+            heading="[File] Edit  Search  View  Window  Help",
+        )
+
+        rows = observer.snapshot()
+
+        self.assertTrue(
+            desktop_selected_entry(rows, "Save", True)
+        )
+        self.assertFalse(
+            desktop_selected_entry(rows, "Save", False)
+        )
+        self.assertFalse(desktop_editing(rows))
+
+    def test_desktop_disabled_menu_item_marker(self):
+        observer = self.screen(
+            "|>!Save       F2|",
+            heading="[File] Edit  Search  View  Window  Help",
+        )
+
+        rows = observer.snapshot()
+
+        self.assertTrue(
+            desktop_selected_entry(rows, "Save", False)
+        )
+        self.assertFalse(
+            desktop_selected_entry(rows, "Save", True)
+        )
+
+    def test_desktop_save_as_is_not_save(self):
+        observer = self.screen(
+            "|> Save As...   |",
+            heading="[File] Edit  Search  View  Window  Help",
+        )
+
+        rows = observer.snapshot()
+
+        self.assertTrue(
+            desktop_selected_entry(rows, "Save As...", True)
+        )
+        self.assertFalse(
+            desktop_selected_entry(rows, "Save")
+        )
+
+    def test_desktop_document_text_does_not_become_a_menu(self):
+        observer = self.screen(
+            "*a.txt x|",
+            "|> Save       F2|",
+        )
+
+        self.assertFalse(
+            desktop_selected_entry(observer.snapshot(), "Save")
+        )
+        self.assertTrue(desktop_editing(observer.snapshot()))
+
+    def test_desktop_prompt_excludes_saved_state(self):
+        observer = self.screen(
+            "*a.txt x|",
+            "",
+            "| Save As |",
+            "| Enter confirms; Escape cancels |",
+            "| b.txt |",
+        )
+
+        rows = observer.snapshot()
+
+        self.assertTrue(desktop_prompt_region(rows))
+        self.assertFalse(desktop_editing(rows))
+        self.assertFalse(desktop_saved_state(rows, "a.txt"))
+
+    def test_desktop_confirmation_exact_button_order(self):
+        observer = self.screen(
+            "** a.txt x|",
+            "",
+            "| Unsaved changes |",
+            "| * a.txt |",
+            "| Save changes before continuing? |",
+            "| > Save <  [ Discard ]  [ Cancel ] |",
+            status="MODIFIED | Mark off | Opened a.txt",
+        )
+
+        rows = observer.snapshot()
+        region = desktop_confirmation_region(rows)
+
+        self.assertTrue(region)
+        self.assertEqual(
+            desktop_button_labels(region),
+            ["Save", "Discard", "Cancel"],
+        )
+        self.assertFalse(desktop_editing(rows))
+
+    def test_desktop_confirmation_without_save(self):
+        observer = self.screen(
+            "** a.txt x|",
+            "",
+            "| Unsaved changes |",
+            "| * a.txt |",
+            "| Save changes before continuing? |",
+            "| > Cancel <  [ Discard ] |",
+            status="MODIFIED | Mark off | Opened a.txt",
+        )
+
+        self.assertEqual(
+            desktop_button_labels(
+                desktop_confirmation_region(observer.snapshot())
+            ),
+            ["Cancel", "Discard"],
+        )
+
+    def test_desktop_empty_membership_is_live(self):
+        observer = self.screen("", status="No documents")
+
+        self.assertTrue(desktop_editing(observer.snapshot()))
+        self.assertFalse(
+            desktop_active_tab(observer.snapshot(), "a.txt")
+        )
+
+    def test_desktop_stale_saved_status_is_not_a_transition(self):
+        observer = self.screen("*a.txt x|")
+        boundary = observer.boundary()
+
+        observer.feed(b"\x1b[4;1Hunrelated")
+
+        self.assertFalse(
+            observer.transitioned(
+                boundary,
+                lambda rows: desktop_saved_state(rows, "a.txt"),
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ Application: import("self:Application")
 Support: import("./Support.protos")
 Document: Application.Document
 Commands: Application.Commands
+Desktop: Application.Desktop
 
 utf8: (text) => Encoding.UTF8.encode(text)
 
@@ -39,43 +40,41 @@ opened: (text) => Document.fromBytes(Paths.parse("doc.txt"), utf8(text))
 
 selection: (session) => session.editor.selection()
 
-// Dispatches `events` to a published frame on a Screen double, composing a
-// new frame after each event as the application loop does.
+// Drives real desktop events through the application controller.
 drive: (screen, app, ui, events) => {
-    Application.Presentation.frame(screen, app, ui)
+    Desktop.frame(screen, app, ui)
     for(event in events) {
         Application.dispatch(screen, app, ui, event)
-        Application.Presentation.frame(screen, app, ui)
+        if(app.running) { Desktop.frame(screen, app, ui) }
     }
     ui
 }
 
-// The menu index of command `id`.
-indexOf: (id) => {
-    found: -1
-    index: 0
-    for(entry in Commands.menu) {
-        if(entry.id == id) { found = index }
-        index = index + 1
-    }
-    found
-}
+command: (screen, app, ui, id) => Application.execute(screen, app, ui,
+    { kind: id; session: app.session; data: null }.freeze())
 
-// Opens the menu, moves to `id` and presses Enter.
-choose: (id) => {
-    events: Array(Support.key("escape"))
-    steps: 0
-    while(steps < indexOf(id)) {
-        events = Arrays.append(events, Support.key("down"))
-        steps = steps + 1
-    }
-    Arrays.append(events, Support.key("enter"))
+chooseModal: (screen, app, ui, id) => {
+    modal: ui.modal
+    Application.execute(screen, app, ui, {
+        kind: "choice"
+        session: modal.session
+        data: { choice: id; modal: modal }.freeze()
+    }.freeze())
 }
 
 tests: Array(
     Test("the menu lists every approved command", () => {
         ids: Array("new", "open", "save", "saveAs", "find", "replace", "gotoLine", "mark", "copy", "cut", "paste", "undo", "redo", "systemCopy", "systemPaste", "quit")
-        for(id in ids) { Assertions.require(indexOf(id) >= 0) }
+        screen: Support.screen(24, 80)
+        app: Support.app(Document.empty(null))
+        ui: Desktop.create(screen, app)
+        for(id in ids) {
+            found: false
+            for(binding in ui.items) {
+                if(binding.id == id) { found = true }
+            }
+            Assertions.require(found)
+        }
     }),
     Test("availability follows authority, selection and clipboards", () => {
         app: Support.app(holding("abc"))
@@ -93,47 +92,54 @@ tests: Array(
     Test("Quit on a dirty document requires confirmation and Cancel keeps it", () => {
         screen: Support.screen(24, 80)
         app: Support.app(holding("unsaved"))
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("quit"))
-        Assertions.require(ui.mode == "confirm")
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "quit")
+        Assertions.require((ui.modal !== null) && ui.modal.hasSlot("choices"))
         Assertions.require(app.running)
         drive(screen, app, ui, Array(Support.key("escape")))
-        Assertions.require(ui.mode == "edit")
+        Assertions.require(ui.modal === null)
         Assertions.require(app.running)
         Assertions.require(app.session.editor.text() == "unsaved")
     }),
-    Test("Discard performs the destructive command", () => {
+    Test("New keeps the previous dirty document", () => {
         screen: Support.screen(24, 80)
-        app: Support.app(holding("unsaved"))
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("new"))
-        Assertions.require(ui.mode == "confirm")
-        Application.settle(screen, app, ui, "discard")
+        previous: holding("unsaved")
+        app: Support.app(previous)
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "new")
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(app.documents[0] === previous)
+        Assertions.require(previous.editor.text() == "unsaved")
+        Assertions.require(Document.dirty(previous))
+        Assertions.require(app.session !== previous)
         Assertions.require(app.session.editor.text() == "")
         Assertions.require(Document.kind(app.session) == "untitled")
     }),
     Test("Save on an untitled document continues with a Save As prompt", () => {
         screen: Support.screen(24, 80)
         app: Support.app(holding("unsaved"), fs: Support.fsToken, entropy: Support.entropyToken)
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("quit"))
-        Application.settle(screen, app, ui, "save")
-        Assertions.require(ui.mode == "prompt")
-        Assertions.require(ui.prompt.action == "saveAs")
-        Assertions.require(ui.prompt.data == "quit")
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "quit")
+        chooseModal(screen, app, ui, "save")
+        Assertions.require((ui.modal !== null) && ui.modal.hasSlot("editor"))
+        Assertions.require(ui.modal.action == "saveAs")
+        Assertions.require(ui.modal.data == "quit")
         Assertions.require(app.running)
     }),
     Test("without Save the dirty confirmation offers only Cancel and Discard", () => {
         screen: Support.screen(24, 80)
         app: Support.app(holding("unsaved"))
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("quit"))
-        Assertions.require(ui.confirm.choices.size() == 2)
-        Assertions.require(ui.confirm.choices[0] == "cancel")
-        Assertions.require(ui.confirm.choices[1] == "discard")
-        // A Save choice cannot run and never opens Save As or discards.
-        Application.settle(screen, app, ui, "save")
-        Assertions.require(ui.mode == "edit")
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "quit")
+        Assertions.require(ui.modal.choices.size() == 2)
+        Assertions.require(ui.modal.choices[0].id == "cancel")
+        Assertions.require(ui.modal.choices[1].id == "discard")
+        // A choice not offered by this modal has no effect.
+        chooseModal(screen, app, ui, "save")
+        Assertions.require(ui.modal !== null)
+        chooseModal(screen, app, ui, "cancel")
+        Assertions.require(ui.modal === null)
         Assertions.require(app.running)
         Assertions.require(app.session.editor.text() == "unsaved")
     }),
@@ -148,9 +154,9 @@ tests: Array(
         session.editor.select(1, 1)
         session.editor.replaceSelection("b")
         app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("new"))
-        Application.settle(screen, app, ui, "save")
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "quit")
+        chooseModal(screen, app, ui, "save")
         Assertions.require(app.session === session)
         Assertions.require(app.session.editor.text() == "ab")
         Assertions.require(Document.dirty(app.session))
@@ -159,13 +165,13 @@ tests: Array(
     Test("New on a clean document needs no confirmation and empties history", () => {
         screen: Support.screen(24, 80)
         app: Support.app(opened("text"))
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("new"))
-        Assertions.require(ui.mode == "edit")
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "new")
+        Assertions.require(ui.modal === null)
         Assertions.require(app.session.editor.text() == "")
         Assertions.require(!app.session.editor.undo())
     }),
-    Test("Open replaces the document only after success", () => {
+    Test("Open adds a document only after success", () => {
         io: Support.io(
             Array(Support.at("good.txt", Support.regular(2)), Support.at("dir", Support.entry("directory"))),
             Array(Support.at("good.txt", utf8("ok"))))
@@ -174,6 +180,8 @@ tests: Array(
         Assertions.require(app.session.editor.text() == "before")
         Assertions.require(Commands.openDocument(app, Paths.parse("good.txt")))
         Assertions.require(app.session.editor.text() == "ok")
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(app.documents[0].editor.text() == "before")
     }),
     Test("Reload rereads the associated file", () => {
         io: Support.io(Array(Support.at("doc.txt", Support.regular(4))), Array(Support.at("doc.txt", utf8("disk"))))
@@ -286,7 +294,7 @@ tests: Array(
     Test("the mark extends navigation and clearing it collapses", () => {
         screen: Support.screen(24, 80)
         app: Support.app(opened("abcdef"))
-        ui: Application.interaction()
+        ui: Desktop.create(screen, app)
         Commands.toggleMark(app.session)
         drive(screen, app, ui, Array(Support.key("right"), Support.key("right")))
         Assertions.require(selection(app.session).anchor == 0)
@@ -299,7 +307,7 @@ tests: Array(
         session: opened("x\u{1f600}e\u{301}y")
         session.editor.select(1, 4)
         Commands.copy(session)
-        Assertions.require(session.clip == "\u{1f600}e\u{301}")
+        Assertions.require(session.shared.clip == "\u{1f600}e\u{301}")
         Commands.cut(session)
         Assertions.require(session.editor.text() == "xy")
         session.editor.select(2, 2)
@@ -308,7 +316,7 @@ tests: Array(
     }),
     Test("one Paste is one undo unit", () => {
         session: opened("ab")
-        session.clip = "123"
+        session.shared.clip = "123"
         session.editor.select(1, 1)
         Commands.paste(session)
         Assertions.require(session.editor.text() == "a123b")
@@ -317,7 +325,7 @@ tests: Array(
     }),
     Test("an oversized Paste is refused as a limit, without truncation", () => {
         session: opened("x")
-        session.clip = Support.repeat("a", 1048576)
+        session.shared.clip = Support.repeat("a", 1048576)
         session.editor.select(1, 1)
         Commands.paste(session)
         Assertions.require(session.editor.text() == "x")
@@ -327,7 +335,7 @@ tests: Array(
     Test("typing reaches the limit exactly and the next scalar is refused", () => {
         screen: Support.screen(24, 80)
         app: Support.app(opened(Support.repeat("a", 1048575)))
-        ui: Application.interaction()
+        ui: Desktop.create(screen, app)
         drive(screen, app, ui, Array(Support.text("b")))
         Assertions.require(app.session.editor.text().size() == 1048576)
         revision: app.session.editor.revision()
@@ -335,23 +343,38 @@ tests: Array(
         Assertions.require(app.session.editor.revision() == revision)
         Assertions.require(app.session.status == Commands.limitRefusal)
         Assertions.require(app.running)
-        Assertions.require(ui.target == "editor")
+        Assertions.require(ui.modal === null)
     }),
     Test("replacing a selection admits new text at the limit", () => {
         screen: Support.screen(24, 80)
         app: Support.app(opened(Support.repeat("a", 1048576)))
-        ui: Application.interaction()
+        ui: Desktop.create(screen, app)
         app.session.editor.select(0, 1)
         drive(screen, app, ui, Array(Support.text("z")))
         Assertions.require(app.session.editor.text()[0] == "z")
         Assertions.require(app.session.editor.text().size() == 1048576)
     }),
-    Test("Enter inserts the document's first terminator for the size check", () => {
-        editor: opened("a\r\nb").editor
-        Assertions.require(Application.insertion(editor, Support.key("enter")) == "\r\n")
-        Assertions.require(Application.insertion(opened("ab").editor, Support.key("enter")) == "\n")
-        Assertions.require(Application.insertion(editor, Support.key("tab")) == "\t")
-        Assertions.require(Application.insertion(editor, Support.key("left")) === null)
+    Test("Enter inserts the exact first terminator through EditorView", () => {
+        for(pair in Array(
+            { original: "a\r\nb"; expected: "\r\na\r\nb" },
+            { original: "ab"; expected: "\nab" }
+        )) {
+            screen: Support.screen(24, 80)
+            session: opened(pair.original)
+            app: Support.app(session)
+            ui: Desktop.create(screen, app)
+            drive(screen, app, ui, Array(Support.key("enter")))
+            Assertions.require(session.editor.text() == pair.expected)
+        }
+        screen: Support.screen(24, 80)
+        session: opened("ab")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        drive(screen, app, ui, Array(Support.key("tab")))
+        Assertions.require(session.editor.text() == "\tab")
+        revision: session.editor.revision()
+        drive(screen, app, ui, Array(Support.key("left")))
+        Assertions.require(session.editor.revision() == revision)
     }),
     Test("the internal clipboard needs no Clipboard", () => {
         app: Support.app(opened("abc"))
@@ -374,7 +397,7 @@ tests: Array(
     Test("a Clipboard failure never falls back to the internal clipboard", () => {
         failure: IOError {}
         session: opened("ab")
-        session.clip = "internal"
+        session.shared.clip = "internal"
         session.editor.select(1, 1)
         Commands.systemPaste(session, Support.clipboard("system", failure: failure))
         Assertions.require(session.editor.text() == "ab")
@@ -403,8 +426,8 @@ tests: Array(
     Test("Quit on a clean document stops the loop", () => {
         screen: Support.screen(24, 80)
         app: Support.app(opened("clean"))
-        ui: Application.interaction()
-        drive(screen, app, ui, choose("quit"))
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "quit")
         Assertions.require(!app.running)
     })
 )

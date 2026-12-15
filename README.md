@@ -6,7 +6,9 @@ demonstrate and use Protos as a general-purpose application development
 platform, by building ordinary, independently developed applications on top of
 the public Protos language and Standard Library.
 
-> **Status:** ProtosEdit 0.1.0 — initial Native-validated release.
+> **Status:** ProtosEdit 0.2.0 — multi-document terminal desktop.
+
+> **Known runtime limitation:** On the Native 0.4.295-SNAPSHOT build used for acceptance, the first desktop draw of a single-line 1 MiB document can exceed the 60-second PTY deadline and require forced termination, which cannot restore the terminal. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction independently. Focal PTY acceptance: 39/41; full integrated acceptance is not claimed.
 
 ## Related projects
 
@@ -19,7 +21,7 @@ the public Protos language and Standard Library.
 
 | Application | Description | Status |
 | --- | --- | --- |
-| ProtosEdit | Standalone terminal source and text editor | 0.1.0 — Native validated |
+| ProtosEdit | Multi-document terminal source and text editor | 0.2.0 — focal Native acceptance; known runtime limitation |
 | File Manager | Dual-pane terminal file manager inspired by Midnight Commander | Proposed |
 | Viewer | Standalone text and binary file viewer | Proposed |
 
@@ -97,6 +99,8 @@ Launch ProtosEdit from the repository root:
 
     bin/pedit
     bin/pedit README.md
+    bin/pedit --mouse=none README.md
+    bin/pedit --mouse=buttons README.md
     bin/pedit --help
 
 Add the repository's bin directory to PATH to use pedit from any
@@ -109,7 +113,9 @@ The initially compatible Protos revision is
 
 ## Project status
 
-The Editor implementation is tracked by
+The multi-document desktop delivery is tracked by
+[TOOL020](https://github.com/guillermomolina/protos/issues/1514). The
+initial single-document release was tracked by
 [TOOL019](https://github.com/guillermomolina/protos/issues/1465). Its
 upstream prerequisites ([D294](https://github.com/guillermomolina/protos/issues/1462),
 [D296](https://github.com/guillermomolina/protos/issues/1487) and
@@ -157,7 +163,7 @@ Protos Tools is licensed under the Adaptive Public License 1.0
 The complete repository-specific license, including its selected
 adaptive terms, is available in [LICENSE.TXT](LICENSE.TXT).
 
-## Final release validation
+## Historical release validation — 0.1.0
 
 Final integrated Native validation completed on 2026-12-13:
 
@@ -174,7 +180,6 @@ Validated using Protos Native 0.4.287-SNAPSHOT, product revision
 The final PTY evidence is recorded locally under
 `results/local/validation/editor-pty-native-20261213-131831`.
 
-The initial release remains a single-document terminal editor.
-Permanent menus, mouse interaction, window management, scrollbars
-and performance improvements are outside this release's scope.
-No performance benchmark or full terminal compatibility is claimed.
+The evidence above applies only to the initial single-document release,
+not to the multi-document desktop development. No full terminal
+compatibility or performance benchmark is claimed for that release.

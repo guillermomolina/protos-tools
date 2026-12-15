@@ -16,29 +16,63 @@
 # the specific language governing rights and limitations under the License.
 
 main() {
-    local repo root socket
+    local repo root socket argument file=""
+    local operands=0 have_file=0
     local -a arguments=()
     local -a clipboard=()
+    local -a input=()
 
     repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || return 1
 
-    case $# in
-        0)
-            root="$(pwd -P)"
-            ;;
-        1)
-            if [[ "$1" == "--help" ]]; then
-                echo "Usage: pedit [file]"
-                return 0
-            fi
-            root="$(cd -- "$(dirname -- "$1")" && pwd -P)" || return 1
-            arguments=(-- "$(basename -- "$1")")
-            ;;
-        *)
-            echo "Usage: pedit [file]" >&2
+    if [[ $# -eq 1 && "$1" == "--help" ]]; then
+        printf '%s\n' \
+            'Usage: pedit [--mouse=drag|buttons|none] [--] [file]' \
+            '' \
+            '  --mouse=drag      Desktop keyboard and mouse dragging (default).' \
+            '  --mouse=buttons   Basic keyboard and mouse buttons.' \
+            '  --mouse=none      Keyboard-only input.' \
+            '  --                End of options.' \
+            '' \
+            'Escape opens the menu. F6 switches documents when available.' \
+            'The file parent, or current directory without a file, is the filesystem root.'
+        return 0
+    fi
+
+    for argument in "$@"; do
+        if [[ "$operands" -eq 0 ]]; then
+            case "$argument" in
+                --)
+                    operands=1
+                    continue
+                    ;;
+                --mouse=*)
+                    input+=("$argument")
+                    continue
+                    ;;
+                -)
+                    ;;
+                -*)
+                    printf 'Unknown option: %s\n' "$argument" >&2
+                    return 1
+                    ;;
+            esac
+        fi
+
+        if [[ "$have_file" -ne 0 ]]; then
+            printf '%s\n' 'Only one initial file may be given.' >&2
             return 1
-            ;;
-    esac
+        fi
+
+        file="$argument"
+        have_file=1
+    done
+
+    if [[ "$have_file" -eq 0 ]]; then
+        root="$(pwd -P)" || return 1
+    else
+        root="$(cd -- "$(dirname -- "$file")" && pwd -P)" || return 1
+        arguments=(-- "$(basename -- "$file")")
+    fi
 
     if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
         socket="$WAYLAND_DISPLAY"
@@ -65,6 +99,7 @@ main() {
         --allow-entropy \
         Main \
         "${clipboard[@]}" \
+        "${input[@]}" \
         "${arguments[@]}"
 }
 

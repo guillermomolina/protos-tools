@@ -2,59 +2,59 @@
 
 A standalone terminal text and source editor written entirely in Protos.
 
-> **Status:** Version 0.1.0 — Native validated.
+> **Status:** Version 0.2.0 — multi-document terminal desktop.
+
+> **Known runtime limitation:** On the Native 0.4.295-SNAPSHOT build used for acceptance, the first desktop draw of a single-line 1 MiB document can exceed the 60-second PTY deadline and require forced termination, which cannot restore the terminal. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction independently. Focal PTY acceptance: 39/41; full integrated acceptance is not claimed.
 
 ## What it is
 
-The Editor edits one UTF-8 document of up to 1 MiB in the terminal. It shows
-line numbers, syntax highlighting, the selection and the caret through the
-public Protos editor presentation, and adds a header, a status line, an
-Escape command menu, prompts and confirmations.
+The desktop edits multiple UTF-8 documents, each up to 1 MiB,
+inside one terminal Screen. Each document owns an Editor model, an EditorView,
+a Window, its path and publication baseline, undo history, selection, mark,
+search and viewport. The application shares one internal clipboard and retains
+publication cleanup diagnostics across document lifetimes.
 
-It is an ordinary Protos package. It is started with `protos run Main` from
-this directory and uses only documented public Protos contracts:
+The permanent File, Edit, Search, View, Window and Help menus operate on the
+same document collection in horizontal tabs, vertical tabs or internal windows.
+The modern public desktop provides scrollbars, mouse input, keyboard navigation,
+modal prompts, extended colors and adaptive layout. No private renderer or
+alternate model is used.
+
+It is an ordinary Protos package, started with `protos run Main` from this
+directory, using documented public contracts:
 
 | Contract | Used for |
 | --- | --- |
-| `std:ui/editor` | Text, grapheme selection, undo/redo, the 1 MiB limit |
-| `std:ui/terminal` (`editorOn`, `presentationOn`) | Document view, confirmations |
-| `std:ui` (`Panel`, `Column`, `Row`, `Label`, `Button`) | Confirmation widgets |
-| `std:terminal/screen` | The one terminal Screen the application owns |
-| `std:text/graphemes` | Grapheme boundaries for Find and display clipping |
+| `std:ui/editor` | Editor, EditorView, grapheme selection, history and bounds |
+| `std:ui/terminal` (`desktopOn`) | Desktop composition, focus, layout, scrolling and input |
+| `std:ui` | Window, MenuBar, Menu, MenuItem and modal widgets |
+| `std:terminal/screen` | The single owned terminal Screen |
+| `std:text/graphemes` | Grapheme boundaries for search and captions |
 | `std:io/files`, `std:io/paths` | Metadata, bounded reads, safe publication |
 | `std:clipboard` | Optional Wayland System Copy/Paste |
-| `Encoding.UTF8` | Strict UTF-8 decoding and encoding |
+| `Encoding.UTF8` | Exact UTF-8 decoding and encoding |
 
-There is no application Java or native code, no installer and no private
-runtime path. The repository provides the ordinary shell entry point
-`bin/pedit`. The package contains:
-
-```text
-package.toml        manifest (id protosedit)
-protos.lock         lockfile matching the manifest
-LICENSE.TXT         Adaptive Public License 1.0
-Main/               entry module: bootstrap authority and arguments
-Application/        the Editor's own modules
-tests.toml, tests/  Protos tests for the Test Tool
-acceptance/         real-PTY acceptance harness (external, Python)
-tutorials/          four tutorials
-examples/           files to edit
-```
+There is no application Java or native code, installer or privileged runtime
+path. `bin/pedit` is an ordinary shell entry point. The package contains
+`package.toml`, `protos.lock`, `LICENSE.TXT`, `Main/`, `Application/`,
+`tests.toml`, `tests/`, `acceptance/`, `tutorials/` and `examples/`.
 
 ## Compatible runtime
 
-The initial compatible Protos revision is
-`4895fea9d5c79114f4c595ff836b1f9db797d7d3` of
-[guillermomolina/protos](https://github.com/guillermomolina/protos), on the
-`0.4.287-SNAPSHOT` development line. It is the first revision that provides
-cooperative interruption (`--cooperative-interrupt`).
+The desktop requires a Native Protos build implementing the
+public terminal desktop, EditorView, input and extended color contracts
+(I212,
+[I213](https://github.com/guillermomolina/protos/issues/1513),
+[I214](https://github.com/guillermomolina/protos/issues/1523)) and the
+existing safe publication and cooperative interruption contracts.
+Focal acceptance used Protos Native 0.4.295-SNAPSHOT. The exact installed
+product revision was not captured in the reported version output; the version
+string alone is not a verified compatible revision. PERF081 tracks the known
+long-line performance limitation and the remaining acceptance independently.
+The manifest language level is not a runtime capability certificate.
 
-Use a Protos distribution built from exactly that revision, or a later
-distribution verified to be compatible. A distribution that only reports the
-version `0.4.287-SNAPSHOT` is not necessarily built from that revision and
-may lack required capabilities. The `language = "0.1"` compatibility
-declared in `package.toml` selects the language level only; it does not
-certify runtime capabilities.
+The initial 0.1.0 release's historical compatibility and validation identities
+are recorded below; they do not establish desktop compatibility.
 
 ## Installation
 
@@ -69,6 +69,8 @@ From the repository root:
 
     bin/pedit
     bin/pedit README.md
+    bin/pedit --mouse=none README.md
+    bin/pedit --mouse=buttons README.md
     bin/pedit --help
 
 For use from any directory, add the repository's bin directory to PATH.
@@ -138,13 +140,18 @@ error (after restoring the terminal); it never continues silently without it.
 ### Arguments
 
 ```text
-Main [--clipboard-socket=<path> --clipboard-seat=<name>] [--] [relative-file]
+Main [--mouse=drag|buttons|none] [--clipboard-socket=<path> --clipboard-seat=<name>] [--] [relative-file]
 Main --help
 ```
 
-- At most one file, a nonempty portable relative path: no absolute path,
+- At most one initial file; open other documents from File / Open inside the
+  same authorized root. The initial file is a nonempty portable relative path: no absolute path,
   `.` or `..` component, backslash, colon (drive or UNC syntax) or empty
   component. It is never trimmed or normalized.
+- `--mouse=drag` (default) selects drag reports and desktop keys; `buttons`
+  selects button reports and basic keys; `none` selects keyboard-only basic
+  input. Profiles are explicit, not automatic downgrades. All commands are
+  reachable without function keys or mouse input.
 - `--` ends the options.
 - Unknown and repeated options are rejected. Socket and seat go together;
   the socket is 1 to 107 UTF-8 octets without NUL; the seat is nonempty.
@@ -153,51 +160,71 @@ Main --help
 - Host options written after `Main` (for example `--allow-entropy`) are
   ordinary Editor arguments: they grant nothing and are rejected as unknown.
 
-## Commands
+## Commands and desktop layout
 
-Press **Escape** to open the command menu; **Up**/**Down** (or **Tab**),
-**Page Up**/**Page Down**, **Home**/**End** select; **Enter** runs; Escape
-closes the menu. Unavailable commands are listed with `(unavailable)` and do
-nothing.
+Press **Escape** (or **F10** when available) to open the permanent menu. Use
+arrows, Enter, Escape/Left to return to the parent or dismiss, or the available
+ASCII menu mnemonics. With mouse input, click headings and entries. Disabled
+entries carry a `!` marker and do not activate. The menu remains usable when
+it must collapse to a single Menu entry.
 
-| Command | Effect |
+| Menu | Commands |
 | --- | --- |
-| New | Replace the document with an empty untitled one |
-| Open... | Open a relative path inside the authorized directory |
-| Save | Publish the document to its file (Save As if untitled) |
-| Save As... | Publish to a new file that must not exist |
-| Reload | Re-read the file, discarding unsaved changes |
-| Find... / Find next | Literal, case-sensitive search, wrapping once |
-| Replace... | Find, then replace that one selected match |
-| Go to line... | Move to the start of a 1-based line |
-| Set mark / Clear mark | Extend the selection with the navigation keys |
-| Copy / Cut / Paste | Internal clipboard (no authority needed) |
-| Undo / Redo | One model edit at a time |
-| System Copy / System Paste | Wayland clipboard, only when opened |
-| Quit | Leave the Editor |
+| File | New, Open..., Save, Save As..., Reload, Close, Quit |
+| Edit | Undo, Redo, Toggle mark, Copy, Cut, Paste, System Copy, System Paste |
+| Search | Find..., Find next, Replace..., Go to line... |
+| View | Horizontal tabs, Vertical tabs, Resize sidebar, Scroll vertically, Scroll horizontally, Return to editing |
+| Window | Next, Previous, Windows, Tile horizontally, Tile vertically, Tile grid, Cascade, Maximize, Restore, Move with arrows, Resize with arrows |
+| Help | About ProtosEdit |
 
-New, Open, Reload and Quit on a document with unsaved changes ask
-**Save / Discard / Cancel**. Escape cancels; it never discards. Saving an
-untitled document continues with the Save As prompt; if the save fails the
-command is cancelled and the document is kept. Without Filesystem and
-Entropy grants the question offers only **Cancel** (focused first) and
-**Discard**.
+With desktop keys, F1 opens About, F2 saves, F3 opens a file, F6 cycles
+membership and F10 opens the menu. The menu provides the same actions without
+function keys. New adds an untitled document. Open activates an already open
+exact portable path or adds a new document; it does not replace the active
+one. Close removes only the chosen document. Closing the last document leaves
+the permanent menu available. A tab close control can target an inactive
+document without activating it. Save As refuses another open exact path.
 
-Menus, prompts and confirmations act only while the terminal keeps the
-geometry they were drawn for. If the terminal becomes too small, nothing is
-answerable (a confirmation is never answered while invisible) and the
-Editor asks you to enlarge it; restoring the size restores the interaction.
+View switches tabs between horizontal and vertical orientation. Drag the
+vertical separator with the left button, or use Resize sidebar and Left/Right
+(or Home/End). Release or Enter confirms; Escape cancels. Window switches to
+internal windows; tile or cascade arrangements preserve membership. Drag a
+window's title or bottom-right corner to move or resize it; keyboard Move with
+arrows and Resize with arrows provide equivalent adjustment. Enter confirms,
+Escape cancels. Maximize and Restore preserve the underlying arrangement.
 
-Prompts are single-line Unicode editors: Enter confirms, Escape cancels.
+Each document retains its own scroll position. Wheel and scrollbar interaction
+scroll independently of the caret; a caret-changing edit or navigation reveals
+it again. The horizontal range covers the widest currently visible logical
+line plus one editable end cell, not a document-wide maximum. For keyboard
+scrolling, use the View scroll commands, arrows, Page Up/Down, Home/End and
+Escape or Tab to return to editing. Tab in editor content inserts HT. In drag
+mode, press and drag to select text; the explicit mark also extends selection
+with navigation. Tab and window overflow and small-terminal layouts adapt
+without discarding documents or layout preferences.
 
-The status line shows `Esc Commands`, the document state (`Clean` for an
-untitled unmodified document, `New` for a named file not yet created,
-`Saved` when the text matches the file, `MODIFIED` otherwise) and `Mark off`
-or `MARK ON`. The header shows `[Modified]` too, so the state never depends
-on color alone. The line and column (`Ln 1 Col 1`) are shown by the public
-editor presentation itself. A document is modified
-exactly when its text differs from the last saved text: undoing back to it
-makes the document clean again.
+## Unsaved changes and modal input
+
+A dirty Close or Reload asks **Save / Discard / Cancel** when saving is
+available; otherwise only **Cancel / Discard**. Escape cancels. Save of an
+untitled document asks for a filename. Prompts bind the exact target document;
+Enter confirms a fitting prompt and Escape cancels. An unfit overlay remains
+exclusive: background keys and pointer input do not activate other documents.
+Resize to recover the same prompt; cancellation is available only through the
+visible admitted affordance when the overlay cannot fit.
+
+Quit collects choices for every dirty document before performing any saves or
+discarding anything. Cancelling during collection keeps all documents. Approved
+saves are independent; if a later save fails or is cancelled, earlier committed
+publications remain and the documents stay open. Only after successful
+completion of the choices does Quit leave the application. Ctrl+C is separate
+cooperative interruption, never Quit or implicit Save.
+
+The active caption has an active marker; dirty captions have an additional
+`* ` prefix. The footer describes the active document (`Clean`, `New`, `Saved`
+or `MODIFIED`), mark and latest operation. Dirty means exact text inequality
+with the saved text, so Undo back to the baseline clears the dirty marker.
+Each editor also shows its line and column when they fit.
 
 ## Authority
 
@@ -217,7 +244,7 @@ unavailable; the Editor still works in memory.
 
 ## Limits
 
-- One document of at most 1,048,576 UTF-8 octets. Larger files are not
+- Each document has a limit of 1,048,576 UTF-8 octets. Larger files are not
   opened. Typing, Enter, Tab, Paste and Replace that would exceed the limit
   are refused before any change with `Not changed: the document would exceed
   its 1 MiB limit`; the document, selection, history and session are kept,
@@ -228,8 +255,8 @@ unavailable; the Editor still works in memory.
 - Every byte is kept exactly: byte order marks (including several U+FEFF in
   a row), CR, LF, CRLF, tabs and the presence or absence of a final line
   terminator. Text is never normalized.
-- No multiple documents, regex, Replace All, autosave, sessions, plugins or
-  mouse dragging.
+- One authorized filesystem root; no regex, Replace All, autosave, persisted
+  desktop sessions, plugins, shared editable views or docking.
 
 ## Safe saving
 
@@ -274,7 +301,8 @@ directory binding while the Editor saves.
 
 ## Clipboard
 
-The internal clipboard (Copy, Cut, Paste) needs no authority. System Copy
+The internal clipboard (Copy, Cut, Paste) is shared by all documents and needs
+no authority. System Copy
 and System Paste use a Wayland compositor's CLIPBOARD selection through the
 socket and seat you name; nothing is detected from the environment. System
 Paste distinguishes "no selection" from an empty selection, and a clipboard
@@ -337,7 +365,10 @@ selection, revision, dirty state, Undo and absence of publication as
 appropriate. The Protos inventory is now 138 tests, retaining the existing
 136; observer tests remain 38 and PTY scenarios remain 33.
 
-The corrected scenarios and additional tests were subsequently validated.
+The corrected scenarios and additional tests were subsequently validated for
+the initial release. The desktop branch adds eight PTY scenarios and new
+observer and multidocument application tests. See the acceptance guide for
+current acceptance evidence.
 
 See [acceptance/README.md](acceptance/README.md) for the scenarios.
 The external uv environment uses only Python standard-library modules plus
@@ -360,11 +391,20 @@ The acceptance guide also documents historical replay with
 including recorded resize boundaries, without launching Protos; a successful
 replay does not constitute a successful live acceptance scenario.
 
+## Tutorials and examples
+
+- [Getting started](tutorials/01-getting-started.md)
+- [Editing and navigation](tutorials/02-editing-and-navigation.md)
+- [Saving files safely](tutorials/03-saving-files-safely.md)
+- [Clipboard, interruption and restoration](tutorials/04-clipboard-and-interruption.md)
+- [Multi-document desktop](tutorials/05-multi-document-desktop.md)
+- [Runnable examples](examples/README.md)
+
 ## License
 
 Adaptive Public License 1.0; see [LICENSE.TXT](LICENSE.TXT).
 
-## Final release validation
+## Historical release validation — 0.1.0
 
 Final integrated Native validation completed on 2026-12-13:
 
@@ -381,7 +421,6 @@ Validated using Protos Native 0.4.287-SNAPSHOT, product revision
 The final PTY evidence is recorded locally under
 `results/local/validation/editor-pty-native-20261213-131831`.
 
-The initial release remains a single-document terminal editor.
-Permanent menus, mouse interaction, window management, scrollbars
-and performance improvements are outside this release's scope.
-No performance benchmark or full terminal compatibility is claimed.
+The evidence above applies only to the initial single-document release,
+not to the multi-document desktop development. No full terminal
+compatibility or performance benchmark is claimed for that release.

@@ -23,8 +23,8 @@ disturbs it while the Editor saves. Protos does not check it for you.
 
 ## Save
 
-Type something, then Escape → **Save** → Enter. Expected:
-`Saved notes.txt`, and the `[Modified]` marker disappears. From another
+Type something, then File / **Save** → Enter. Expected:
+`Saved notes.txt`, and the dirty `* ` caption prefix disappears. From another
 shell:
 
 ```sh
@@ -41,7 +41,7 @@ tabs, final newline or its absence) is unchanged.
 
 ## Save As
 
-Escape → **Save As...**, replace the proposed name with `copy.txt`, Enter.
+File / **Save As...**, replace the proposed name with `copy.txt`, Enter.
 The document is now associated with `copy.txt`; `notes.txt` is unchanged.
 
 Save As never replaces an existing entry. Try Save As onto `notes.txt`:
@@ -68,16 +68,24 @@ The conflict is what the Editor observed after the failed attempt; it does
 not claim to know exactly why that attempt failed. Nothing is retried
 automatically.
 
-## Open and Reload
+## Open, Close, Reload and Quit
 
-Escape → **Open...** opens another relative path. If the current document
-is modified you are asked first. If opening fails (missing permission, a
-directory, a link, invalid UTF-8, a file over 1 MiB), the current document
-stays exactly as it was. **Reload** rereads the associated file.
+File / Open... opens another relative path in the same root; the existing
+document remains open even if modified. Opening the same exact path activates
+its existing document. A failed Open leaves the collection unchanged.
+Save As cannot use another open exact path. Reload affects only the targeted
+document and asks before discarding unsaved changes. Close removes only its
+target, after the corresponding confirmation if dirty.
+
+Quit first collects all dirty-document choices. If any choice is Cancel,
+nothing is discarded and no approved save has yet begun. During the subsequent
+save phase, independent successful publications remain committed even if a
+later operation fails or is cancelled. Documents remain open on such failure;
+no automatic rollback or retry occurs.
 
 ## Negative cases
 
-- Without `--allow-entropy`: Save and Save As are `(unavailable)`.
+- Without `--allow-entropy`: Save and Save As are disabled (`!`).
 - With `--filesystem-mode=portable`, or reinforced without the assurance:
   Save reports `Not saved: input/output failure`; the file and directory
   are unchanged.

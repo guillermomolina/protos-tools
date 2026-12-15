@@ -352,11 +352,11 @@ tests: Array(
         result: Persistence.save(io, session, fs, entropy, path, false)
         Assertions.require(result.published)
         Assertions.require(!Document.dirty(session))
-        Assertions.require(session.cleanups.size() == 1)
-        Assertions.require(session.cleanups[0].error === cleanup)
-        Assertions.require(session.cleanups[0].stagingPath === staging)
-        Assertions.require(session.cleanups[0].published)
-        Assertions.require(Persistence.cleanupNotices(session).size() == 1)
+        Assertions.require(session.shared.cleanups.size() == 1)
+        Assertions.require(session.shared.cleanups[0].error === cleanup)
+        Assertions.require(session.shared.cleanups[0].stagingPath === staging)
+        Assertions.require(session.shared.cleanups[0].published)
+        Assertions.require(Persistence.cleanupNotices(session.shared).size() == 1)
     }),
     Test("a cleanup failure without commit keeps staging and the unsaved state", () => {
         cleanup: IOError {}
@@ -366,8 +366,8 @@ tests: Array(
         session: edited(io, "edited")
         Persistence.save(io, session, fs, entropy, path, false)
         Assertions.require(Document.dirty(session))
-        Assertions.require(!session.cleanups[0].published)
-        Assertions.require(session.cleanups[0].stagingPath === staging)
+        Assertions.require(!session.shared.cleanups[0].published)
+        Assertions.require(session.shared.cleanups[0].stagingPath === staging)
     }),
     Test("consecutive cleanup failures and a later success keep every diagnostic", () => {
         first: IOError {}
@@ -384,13 +384,13 @@ tests: Array(
         session.editor.replaceSelection("three")
         result: Persistence.save(io, session, fs, entropy, path, false)
         Assertions.require(result.published)
-        Assertions.require(session.cleanups.size() == 2)
-        Assertions.require(session.cleanups[0].error === first)
-        Assertions.require(session.cleanups[1].error === second)
-        Assertions.require(Persistence.cleanupNotices(session).size() == 2)
+        Assertions.require(session.shared.cleanups.size() == 2)
+        Assertions.require(session.shared.cleanups[0].error === first)
+        Assertions.require(session.shared.cleanups[1].error === second)
+        Assertions.require(Persistence.cleanupNotices(session.shared).size() == 2)
         // Changing documents keeps them.
         next: Document.succeed(session, Document.empty(null))
-        Assertions.require(next.cleanups.size() == 2)
+        Assertions.require(next.shared.cleanups.size() == 2)
     }),
     Test("the baseline becomes exactly the published snapshot", () => {
         seen: { values: Array() }

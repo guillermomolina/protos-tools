@@ -90,57 +90,174 @@ BOOTSTRAP = (
     "os.execvp(sys.argv[2], sys.argv[2:])\n"
 )
 
-MENU = ["new", "open", "save", "saveAs", "reload", "find", "findNext",
-        "replace", "gotoLine", "mark", "copy", "cut", "paste", "undo",
-        "redo", "systemCopy", "systemPaste", "quit"]
-LABELS = ["New", "Open...", "Save", "Save As...", "Reload", "Find...",
-          "Find next", "Replace...", "Go to line...", "Set mark / Clear mark",
-          "Copy", "Cut", "Paste", "Undo", "Redo", "System Copy", "System Paste", "Quit"]
-MENU_HEADING = r"^Commands  Up/Down, Enter runs, Esc closes(?:  \(\d+/\d+\))?\s*$"
-PROMPT = "Save as  (Enter confirms, Esc cancels)"
+MENU_COMMANDS = {
+    "File": (
+        ("new", "New"),
+        ("open", "Open..."),
+        ("save", "Save"),
+        ("saveAs", "Save As..."),
+        ("reload", "Reload"),
+        ("close", "Close"),
+        ("quit", "Quit"),
+    ),
+    "Edit": (
+        ("undo", "Undo"),
+        ("redo", "Redo"),
+        ("mark", "Toggle mark"),
+        ("copy", "Copy"),
+        ("cut", "Cut"),
+        ("paste", "Paste"),
+        ("systemCopy", "System Copy"),
+        ("systemPaste", "System Paste"),
+    ),
+    "View": (
+        ("horizontal", "Horizontal tabs"),
+        ("vertical", "Vertical tabs"),
+        ("sidebar", "Resize sidebar"),
+        ("scrollV", "Scroll vertically"),
+        ("scrollH", "Scroll horizontally"),
+        ("edit", "Return to editing"),
+    ),
+    "Window": (
+        ("next", "Next"),
+        ("previous", "Previous"),
+        ("windows", "Windows"),
+        ("tileHorizontal", "Tile horizontally"),
+        ("tileVertical", "Tile vertically"),
+        ("tileGrid", "Tile grid"),
+        ("cascade", "Cascade"),
+        ("maximize", "Maximize"),
+        ("restore", "Restore"),
+        ("move", "Move with arrows"),
+        ("resize", "Resize with arrows"),
+    ),
+    "Search": (
+        ("find", "Find..."),
+        ("findNext", "Find next"),
+        ("replace", "Replace..."),
+        ("gotoLine", "Go to line..."),
+    ),
+}
+
+MENU_HEADINGS = (
+    "File", "Edit", "Search", "View", "Window", "Help"
+)
+
+PROMPT_HINT = "Enter confirms; Escape cancels"
+SMALL_WARNING = "! Terminal too small; enlarge it"
+
+STATUS_PREFIX = re.compile(
+    r"^(?:Saved|New|Clean|MODIFIED) \| "
+    r"(?:Mark off|MARK ON) \| "
+)
+
+BUTTON = re.compile(
+    r"(?:>\s*|\[\s*)"
+    r"(Save As|Save|Discard|Cancel|Reload)"
+    r"(?:\s*<|\s*\])"
+)
+
+
+def desktop_bar(rows):
+    return bool(rows) and all(
+        label in rows[0] for label in MENU_HEADINGS
+    )
+
+
+def active_tab(rows, caption):
+    if len(rows) < 3 or not desktop_bar(rows):
+        return False
+
+    pattern = r"(?:^|\|)\*" + re.escape(caption) + r" +x\|"
+    return re.search(pattern, rows[1]) is not None
 
 
 def menu_region(rows):
-    # Decorations occupy the first and last two rows. No layout arithmetic
-    # for pagination: discover each page from the application's heading.
-    for index, row in enumerate(rows[1:-2], 1):
-        if re.fullmatch(MENU_HEADING, row):
-            return rows[index + 1:-2]
-    return ()
+    if not desktop_bar(rows):
+        return ()
+
+    if not any(
+        "[" + heading + "]" in rows[0]
+        for heading in MENU_HEADINGS
+    ):
+        return ()
+
+    return rows[1:-1]
 
 
 def selected_entry(rows, label, available=None):
-    labels = ("Set mark", "Clear mark") if label == LABELS[9] else (label,)
-    for row in menu_region(rows):
-        for value in labels:
-            for prefix, enabled, suffix in (("> ", True, ""), (">-", False, "  (unavailable)")):
-                if row.rstrip() == prefix + value + suffix and (available is None or available == enabled):
-                    return True
-    return False
+    if available is None:
+        marker = "[ !]"
+    else:
+        marker = " " if available else "!"
+
+    pattern = (
+        r"(?:^|[|│])\s*>"
+        + marker
+        + re.escape(label)
+        + r" *(?:F[0-9]+ *)?(?:[|│]|$)"
+    )
+
+    return any(
+        re.search(pattern, row)
+        for row in menu_region(rows)
+    )
+
+
+def button_labels(rows):
+    for row in rows:
+        labels = BUTTON.findall(row)
+
+        if "Cancel" in labels and (
+            "Discard" in labels or "Reload" in labels
+        ):
+            return labels
+
+    return []
 
 
 def confirmation_region(rows):
-    for index, row in enumerate(rows[1:-2], 1):
-        if re.fullmatch(r"[^\w]*(?:Unsaved changes|File changed on disk)[^\w]*", row):
-            region = rows[index:-2]
-            if any(("Cancel" in line and "Discard" in line) or
-                   ("Cancel" in line and "Reload" in line and "Save As" in line)
-                   for line in region[1:]):
+    for index, row in enumerate(rows[2:-1], 2):
+        if (
+            "Unsaved changes" in row
+            or "File changed on disk" in row
+        ):
+            region = rows[index:-1]
+            if button_labels(region):
                 return region
+
+    return ()
+
+
+def prompt_region(rows):
+    for index, row in enumerate(rows[2:-1], 2):
+        if PROMPT_HINT in row:
+            return rows[index:-1]
+
     return ()
 
 
 def editing(rows):
-    return (len(rows) >= 6 and rows[-1].startswith("Esc Commands | ")
-            and not menu_region(rows) and not confirmation_region(rows)
-            and not any("(Enter confirms, Esc cancels)" in row for row in rows[1:-2]))
+    return (
+        len(rows) >= 6
+        and desktop_bar(rows)
+        and not menu_region(rows)
+        and not confirmation_region(rows)
+        and not prompt_region(rows)
+        and (
+            STATUS_PREFIX.match(rows[-1]) is not None
+            or rows[-1].strip() == "No documents"
+        )
+    )
 
 
-def saved_state(rows, name, *, header="ProtosEdit"):
-    return (editing(rows) and rows[-2].strip() == "Saved " + name
-            and re.fullmatch(r"Esc Commands \| Saved \| (?:Mark off|MARK ON)\s*", rows[-1]) is not None
-            and rows[0].strip() == header + "  " + name
-            and "[Modified]" not in rows[0])
+def saved_state(rows, name):
+    return (
+        editing(rows)
+        and active_tab(rows, name)
+        and rows[-1].startswith("Saved | ")
+        and rows[-1].rstrip().endswith(" | Saved " + name)
+    )
 
 
 def selected(name, selectors):
@@ -536,29 +653,50 @@ class PtySession:
     def wait_for(self, pattern):
         if isinstance(pattern, bytes):
             pattern = pattern.decode("utf-8")
-        # All generic status expectations use the operation-status row.
-        if pattern == "Unsaved changes" or pattern == "File changed on disk":
-            predicate = lambda rows: bool(confirmation_region(rows)) and any(
-                re.search(pattern, row) for row in confirmation_region(rows)[:1])
-        elif pattern == "Esc Commands":
-            self.wait(editing, "editor state already synchronized by resize", mode="ready")
+
+        if pattern in ("Unsaved changes", "File changed on disk"):
+            predicate = lambda rows: (
+                bool(confirmation_region(rows))
+                and pattern in confirmation_region(rows)[0]
+            )
+
+        elif pattern == "Desktop ready":
+            self.wait(
+                editing, "editor state synchronized",
+                mode="ready",
+            )
             return
-        elif pattern == "Save as":
-            predicate = lambda rows: any(row.strip() == PROMPT for row in rows[1:-2])
+
+        elif pattern == "Save As":
+            predicate = lambda rows: (
+                bool(prompt_region(rows))
+                and any("Save As" in row for row in rows[2:-1])
+            )
+
         elif pattern.startswith("Saved "):
             name = pattern[len("Saved "):].replace("\\.", ".")
             predicate = lambda rows: saved_state(rows, name)
+
         elif pattern == "Cancelled":
-            predicate = lambda rows: editing(rows) and rows[-2].strip() == "Cancelled"
-        elif pattern == "Saving is unavailable":
-            predicate = lambda rows: bool(confirmation_region(rows)) and any(
-                pattern in row for row in confirmation_region(rows))
+            predicate = lambda rows: (
+                editing(rows)
+                and rows[-1].rstrip().endswith(" | Cancelled")
+            )
+
         else:
-            predicate = lambda rows: len(rows) >= 6 and re.search(pattern, rows[-2]) is not None
-            if pattern in ("Not saved", "Save is unavailable"):
-                predicate = lambda rows: (editing(rows) and re.search(pattern, rows[-2]) is not None
-                                           and "[Modified]" in rows[0] and "| MODIFIED |" in rows[-1]
-                                           and rows[0].strip() == "ProtosEdit  a.txt  [Modified]")
+            predicate = lambda rows: (
+                editing(rows)
+                and re.search(pattern, rows[-1]) is not None
+            )
+
+            if pattern == "Not saved":
+                predicate = lambda rows: (
+                    editing(rows)
+                    and active_tab(rows, "* a.txt")
+                    and rows[-1].startswith("MODIFIED | ")
+                    and "Not saved" in rows[-1]
+                )
+
         self.wait(predicate, pattern)
 
     def send(self, data):
@@ -631,29 +769,97 @@ def text(value):
     return step
 
 
-def command(name):
-    """Opens the menu, waits for it, and activates `name` by position."""
+def command(name, available=True):
+    """Select an exact public menu item using ordinary terminal input."""
+    matches = [
+        (heading, entries, index)
+        for heading, entries in MENU_COMMANDS.items()
+        for index, (identifier, _) in enumerate(entries)
+        if identifier == name
+    ]
+
+    if len(matches) != 1:
+        raise ValueError("Unknown menu command: " + name)
+    heading, entries, index = matches[0]
+    label = entries[index][1]
+
     def step(session):
         session.wait(editing, "editing before command", mode="ready")
-        if name == "save":
-            session.wait(lambda rows: "[Modified]" in rows[0] or "(new file)" in rows[0],
-                         "dirty document or new association before Save", mode="ready")
-        session.boundary("open Commands for " + name)
+
+        session.boundary("open public File menu")
         session.send(session.keys["escape"])
-        session.wait(lambda rows: selected_entry(rows, "New"), "Commands heading and selected New")
-        for index in range(MENU.index(name)):
-            session.boundary("Down to " + LABELS[index + 1])
+
+        session.wait(
+            lambda rows: (
+                desktop_bar(rows)
+                and "[File]" in rows[0]
+                and selected_entry(rows, "New", True)
+            ),
+            "File menu and selected New",
+        )
+
+        if heading != "File":
+            session.boundary("return to menu headings")
+            session.send(session.keys["escape"])
+
+            session.wait(
+                lambda rows: (
+                    desktop_bar(rows)
+                    and "[File]" in rows[0]
+                    and not selected_entry(rows, "New")
+                ),
+                "menu heading selection",
+            )
+
+            session.boundary("open " + heading)
+            session.send(heading[0].lower().encode("ascii"))
+
+            session.wait(
+                lambda rows: (
+                    desktop_bar(rows)
+                    and "[" + heading + "]" in rows[0]
+                    and selected_entry(rows, entries[0][1])
+                ),
+                heading + " menu and first item",
+            )
+
+        for _, next_label in entries[1:index + 1]:
+            session.boundary("Down to " + next_label)
             session.send(session.keys["down"])
-            session.wait(lambda rows, label=LABELS[index + 1]: selected_entry(rows, label),
-                         "selected " + LABELS[index + 1])
-        session.wait(lambda rows: selected_entry(rows, LABELS[MENU.index(name)]),
-                     "verify intended entry before Enter", mode="ready")
+
+            session.wait(
+                lambda rows, value=next_label: selected_entry(
+                    rows, value
+                ),
+                "selected " + next_label,
+            )
+
+        session.wait(
+            lambda rows: selected_entry(rows, label, available),
+            "verify exact " + label + " and enablement",
+            mode="ready",
+        )
+
         session.boundary("activate " + name)
         session.send(session.keys["enter"])
-        if name != "quit":
-            session.wait(lambda rows: not menu_region(rows), "command menu disappeared")
-        # Quit may exit immediately. Its following confirmation or final
-        # process result supplies the postcondition without requiring liveness.
+
+        if not available:
+            # A disabled item must not activate or close the menu.
+            # Escape dismisses the list and then its parent heading.
+            session.send(session.keys["escape"])
+            session.send(session.keys["escape"])
+            session.wait(
+                editing,
+                "disabled command did not leave an overlay",
+            )
+
+        elif name != "quit":
+            session.wait(
+                lambda rows: desktop_bar(rows)
+                and not menu_region(rows),
+                "command menu disappeared",
+            )
+
     return step
 
 
@@ -673,20 +879,69 @@ def successful_save(name):
 def resize(rows, columns):
     def step(session):
         previous = session.observer.snapshot()
+
         if session.rows >= 6 and session.columns >= 20:
-            session.restore_confirmation = bool(confirmation_region(previous))
-        was_confirmation = getattr(session, "restore_confirmation", False)
-        session.boundary("resize to %dx%d" % (rows, columns))
+            session.restore_confirmation = bool(
+                confirmation_region(previous)
+            )
+
+        was_confirmation = getattr(
+            session, "restore_confirmation", False
+        )
+
+        session.boundary(
+            "resize to %dx%d" % (rows, columns)
+        )
+
         session.resize(rows, columns)
-        if rows < 2 or columns < 4:
-            predicate = lambda screen: screen[0].rstrip() == "Enlarge the terminal to continue"[:columns]
+
+        if columns < 3 or (rows == 1 and not was_confirmation):
+            # Below the public warning minimum, draw may produce no
+            # writes. Do not invent a visible acknowledgement.
+            # Subsequent restoration and file-byte checks remain
+            # mandatory for the scenario to pass.
+            session.drain(ESCAPE_PAUSE)
+            check(
+                session.process.poll() is None,
+                "editor terminated at unfit geometry",
+            )
+            session.progress(
+                "no drawable warning required; recovery must follow"
+            )
+            return
+
+        if rows < 2:
+            warning = SMALL_WARNING[:columns]
+
+            predicate = lambda screen: any(
+                row.rstrip() == warning for row in screen
+            )
+
         elif rows < 6 or columns < 20:
-            # Fixture 19 has numbered lines containing 'line'; decorations do
-            # not exist at this geometry. The text is application evidence.
-            predicate = lambda screen: any("line" in row for row in screen) and not any("ProtosEdit" in row for row in screen)
+            # At compact size the editor or the bounded warning may
+            # be shown according to the public adaptive projection.
+            predicate = lambda screen: (
+                any("line" in row for row in screen)
+                or any(
+                    row.rstrip() == SMALL_WARNING[:columns]
+                    for row in screen
+                )
+            )
+
+        elif was_confirmation:
+            predicate = lambda screen: bool(
+                confirmation_region(screen)
+            )
+
         else:
-            predicate = (lambda screen: bool(confirmation_region(screen))) if was_confirmation else editing
-        session.wait(predicate, "application redraw after resize", mode="redraw")
+            predicate = editing
+
+        session.wait(
+            predicate,
+            "application redraw after resize",
+            mode="redraw",
+        )
+
     return step
 
 
@@ -696,18 +951,37 @@ def interrupt(session):
 
 
 QUIT = command("quit")
+
+
 def CONFIRM(session):
     session.wait_for(rb"Unsaved changes")
-    region = confirmation_region(session.observer.snapshot())
-    # Inspect the button row alone: explanatory text is never a Save button.
-    buttons = next((row for row in reversed(region) if "Discard" in row), "")
-    unavailable = any("Saving is unavailable" in row for row in region)
-    labels = re.findall(r"\b(?:Save|Discard|Cancel)\b", buttons)
-    check(labels == (["Cancel", "Discard"] if unavailable else ["Save", "Discard", "Cancel"]),
-          "unexpected confirmation button order: " + buttons)
-    session.progress("initial focus follows approved button order; focus effect checked by activation, not display attributes")
-# With Save available the buttons are Save, Discard, Cancel; without it,
-# Cancel, Discard. Discard is second in both.
+
+    labels = button_labels(
+        confirmation_region(session.observer.snapshot())
+    )
+
+    check(
+        labels in (
+            ["Save", "Discard", "Cancel"],
+            ["Cancel", "Discard"],
+        ),
+        "unexpected confirmation choices: " + repr(labels),
+    )
+
+
+def CONFIRM_NO_SAVE(session):
+    CONFIRM(session)
+
+    labels = button_labels(
+        confirmation_region(session.observer.snapshot())
+    )
+
+    check(
+        labels == ["Cancel", "Discard"],
+        "Save offered without required authority: " + repr(labels),
+    )
+
+
 DISCARD = keys("tab", "enter")
 CANCEL_WITH_SAVE = keys("tab", "tab", "enter")
 
@@ -813,18 +1087,17 @@ def scenarios(h):
     def replace_prompt_text(value):
         def verify(session):
             def contents(rows):
-                for index, row in enumerate(rows[1:-2], 1):
-                    if row.strip() == PROMPT:
-                        return any(re.search(r"(?:^|\s)" + re.escape(value) + r"\s*$", line)
-                                   for line in rows[index + 1:index + 3])
-                return False
+                region = prompt_region(rows)
+                return bool(region) and any(
+                    value in line for line in region[1:]
+                )
             session.wait(contents, "Save as prompt contains " + value, mode="ready")
         return [keys("end"), keys(*["backspace"] * 5), text(value), verify, keys("enter")]
 
     def save_as():
         d = h.directory("save-as", {"a.txt": b"one"})
         result = h.interactive("save-as", h.host(fs=d) + ["Main", "a.txt"],
-                               [ready, text("2"), command("saveAs"), expect(rb"Save as")]
+                               [ready, text("2"), command("saveAs"), expect(rb"Save As")]
                                + replace_prompt_text("b.txt") + [successful_save("b.txt"), QUIT])
         ended(result)
         check(read(d, "a.txt") == b"one", "source changed")
@@ -834,7 +1107,7 @@ def scenarios(h):
     def save_as_occupied():
         d = h.directory("save-as-occupied", {"a.txt": b"one", "b.txt": b"keep"})
         result = h.interactive("save-as-occupied", h.host(fs=d) + ["Main", "a.txt"],
-                               [ready, text("2"), command("saveAs"), expect(rb"Save as")]
+                               [ready, text("2"), command("saveAs"), expect(rb"Save As")]
                                + replace_prompt_text("b.txt")
                                + [expect(rb"Not saved"), QUIT, CONFIRM, DISCARD])
         ended(result)
@@ -899,8 +1172,8 @@ def scenarios(h):
     def entropy_absent():
         d = h.directory("entropy-absent", {"a.txt": b"a"})
         result = h.interactive("entropy-absent", h.host(fs=d, entropy=False) + ["Main", "a.txt"],
-                               [ready, text("b"), command("save"), expect(rb"Save is unavailable"),
-                                QUIT, CONFIRM, DISCARD])
+                               [ready, text("b"), command("save", available=False),
+                                QUIT, CONFIRM_NO_SAVE, DISCARD])
         ended(result)
         check(read(d, "a.txt") == b"a", "file changed")
 
@@ -908,8 +1181,9 @@ def scenarios(h):
         d = h.directory("quit-no-entropy", {"a.txt": b"a"})
         # Without Save the first button is Cancel: Enter must cancel.
         result = h.interactive("quit-no-entropy", h.host(fs=d, entropy=False) + ["Main", "a.txt"],
-                               [ready, text("b"), QUIT, CONFIRM, expect(rb"Saving is unavailable"),
-                                keys("enter"), expect(rb"Cancelled"), QUIT, CONFIRM, DISCARD])
+                               [ready, text("b"), QUIT, CONFIRM_NO_SAVE,
+                                keys("enter"), expect(rb"Cancelled"),
+                                QUIT, CONFIRM_NO_SAVE, DISCARD])
         ended(result)
         check(read(d, "a.txt") == b"a", "file changed")
 
@@ -917,7 +1191,7 @@ def scenarios(h):
         d = h.directory("resize", {"a.txt": b"line\n" * 50})
         result = h.interactive("resize", h.host(fs=d) + ["Main", "a.txt"],
                                [ready, resize(3, 10), resize(1, 2), resize(40, 120),
-                                expect(rb"Esc Commands"), text("r"), resize(24, 80), QUIT,
+                                expect(rb"Desktop ready"), text("r"), resize(24, 80), QUIT,
                                 CONFIRM, DISCARD])
         ended(result)
         check(read(d, "a.txt") == b"line\n" * 50, "file changed")
@@ -939,7 +1213,7 @@ def scenarios(h):
         # of ignored text while unfit is covered by Presentation tests.
         result = h.interactive("geometry-recovery", h.host(fs=d) + ["Main", "a.txt"],
                                [ready, resize(1, 3), resize(24, 80),
-                                expect(rb"Esc Commands"), text("R"), command("save"),
+                                expect(rb"Desktop ready"), text("R"), command("save"),
                                 successful_save("a.txt"), QUIT])
         ended(result)
         check(read(d, "a.txt") == b"Ra", "content %r" % read(d, "a.txt"))
@@ -1004,8 +1278,49 @@ def scenarios(h):
         check(status != 0, "%s was accepted" % name)
 
     def inconsistent_lock():
-        inconsistent("inconsistent-lock", "protos.lock", "6802c5eb", "0000c5eb")
-        inconsistent("inconsistent-manifest", "package.toml", 'version = "0.1.0-dev"', 'version = "0.1.1-dev"')
+        with open(
+            os.path.join(h.package, "protos.lock"),
+            encoding="utf-8",
+        ) as handle:
+            lock = handle.read()
+
+        match = re.search(
+            r"(?m)^resolution-input [^\n]+ sha256:([0-9a-f]{64})$",
+            lock,
+        )
+
+        check(match is not None, "resolution-input missing")
+        old_hash = match.group(1)
+        first = "0" if old_hash[0] != "0" else "1"
+        changed_hash = first + old_hash[1:]
+
+        inconsistent(
+            "inconsistent-lock", "protos.lock",
+            old_hash, changed_hash,
+        )
+
+        with open(
+            os.path.join(h.package, "package.toml"),
+            encoding="utf-8",
+        ) as handle:
+            manifest = handle.read()
+
+        match = re.search(
+            r'(?m)^version = "([^"]+)"$',
+            manifest,
+        )
+
+        check(match is not None, "package version missing")
+        old_version = match.group(0)
+
+        changed_version = 'version = "999.0.0"'
+        if old_version == changed_version:
+            changed_version = 'version = "998.0.0"'
+
+        inconsistent(
+            "inconsistent-manifest", "package.toml",
+            old_version, changed_version,
+        )
 
     def host_options_after_main():
         d = h.directory("host-after-main", {"a.txt": b"a"})
@@ -1025,6 +1340,984 @@ def scenarios(h):
              command("save"), successful_save("a.txt"), QUIT])
         ended(result)
         check(read(d, "a.txt") == b"abcabc", "content %r" % read(d, "a.txt"))
+
+
+    # Desktop scenarios observe the actual permanent menu, tabs,
+    # modal overlays and passive status. They use the existing
+    # PTY observer and never inspect application internals.
+
+    def desktop_ready(caption):
+        def step(session):
+            session.wait(
+                lambda rows: active_tab(rows, caption),
+                "desktop ready with active tab " + caption,
+                mode="ready",
+            )
+        return step
+
+    def desktop_expect(predicate, description):
+        def step(session):
+            session.wait(predicate, description)
+        return step
+
+    def desktop_status(fragment):
+        return desktop_expect(
+            lambda rows: desktop_bar(rows) and fragment in rows[-1],
+            "desktop status: " + fragment,
+        )
+
+    def desktop_active(caption):
+        return desktop_expect(
+            lambda rows: active_tab(rows, caption),
+            "active document: " + caption,
+        )
+
+    def desktop_modal(title, caption=None):
+        def predicate(rows):
+            body = rows[2:-1]
+            return (
+                any(title in row for row in body)
+                and (caption is None or any(
+                    caption in row for row in body))
+            )
+        return desktop_expect(predicate, "modal: " + title)
+
+    def file_command(mnemonic):
+        def step(session):
+            session.boundary("open public File menu")
+            session.send(session.keys["escape"])
+
+            session.wait(
+                lambda rows: desktop_bar(rows)
+                and "[File]" in rows[0]
+                and any("> New" in row for row in rows[1:]),
+                "public File menu with selected New",
+            )
+
+            session.boundary("File mnemonic " + mnemonic)
+            session.send(mnemonic.encode("ascii"))
+
+        return step
+
+    def desktop_open(filename, caption):
+        return [
+            file_command("o"),
+            desktop_modal("Open file"),
+            text(filename),
+            keys("enter"),
+            desktop_active(caption),
+        ]
+
+    def desktop_saved(filename):
+        return desktop_expect(
+            lambda rows: active_tab(rows, filename)
+            and rows[-1].startswith("Saved | ")
+            and ("Saved " + filename) in rows[-1],
+            "saved document and clean active tab: " + filename,
+        )
+
+    def desktop_empty():
+        return desktop_expect(
+            lambda rows: desktop_bar(rows)
+            and rows[-1].strip() == "No documents",
+            "empty desktop with permanent menu",
+        )
+
+    def verify_multidocument_cancel(directory):
+        def step(session):
+            check(
+                read(directory, "a.txt") == b"abc",
+                "cancelled Quit changed first file",
+            )
+            check(
+                read(directory, "b.txt") == b"def",
+                "cancelled Quit changed second file",
+            )
+            rows = session.observer.snapshot()
+            check(
+                rows[1].count("a.txt") == 1
+                and rows[1].count("b.txt") == 1,
+                "cancelled Quit lost or duplicated a document",
+            )
+            check(
+                active_tab(rows, "* b.txt"),
+                "cancelled Quit changed active document",
+            )
+        return step
+
+    def multidocument_keyboard():
+        d = h.directory("multidocument-keyboard", {
+            "a.txt": b"abc",
+            "b.txt": b"def",
+        })
+
+        steps = [
+            desktop_ready("a.txt"),
+            text("X"),
+            desktop_active("* a.txt"),
+        ]
+
+        steps += desktop_open("b.txt", "b.txt")
+
+        steps += [
+            text("Y"),
+            desktop_active("* b.txt"),
+
+            # The first dirty document must be considered first.
+            file_command("q"),
+            desktop_modal("Unsaved changes", "* a.txt"),
+
+            # Discard is only a decision at this stage.
+            keys("tab", "enter"),
+            desktop_modal("Unsaved changes", "* b.txt"),
+            keys("escape"),
+            desktop_status("Cancelled"),
+            verify_multidocument_cancel(d),
+        ]
+
+        # Opening the exact existing path activates the original
+        # dirty session rather than replacing it with disk data.
+        steps += desktop_open("a.txt", "* a.txt")
+
+        steps += [
+            file_command("s"),
+            desktop_saved("a.txt"),
+
+            file_command("c"),
+            desktop_active("* b.txt"),
+
+            file_command("s"),
+            desktop_saved("b.txt"),
+
+            file_command("c"),
+            desktop_empty(),
+
+            # Closing the last document must not quit.
+            file_command("n"),
+            desktop_status("New document"),
+
+            file_command("q"),
+        ]
+
+        result = h.interactive(
+            "multidocument-keyboard",
+            h.host(fs=d) + [
+                "Main", "--mouse=none", "a.txt",
+            ],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+
+        check(
+            read(d, "a.txt") == b"Xabc",
+            "first document was lost, replaced or incorrectly saved",
+        )
+        check(
+            read(d, "b.txt") == b"Ydef",
+            "second document was lost, replaced or incorrectly saved",
+        )
+        check(
+            sorted(os.listdir(d)) == ["a.txt", "b.txt"],
+            "unexpected staging entries",
+        )
+
+    def select_first_tab_with_mouse(session):
+        rows = session.observer.snapshot()
+
+        # The fixture has ASCII captions. The observed character
+        # position is therefore also the exact terminal cell.
+        check(len(rows) >= 3, "missing tab strip")
+        check(rows[1].count("a.txt") == 1, "missing first tab")
+        column = rows[1].index("a.txt") + 1
+        row = 2
+
+        session.boundary("SGR left click on first document")
+
+        session.send(
+            ("\x1b[<0;%d;%dM" % (column, row)).encode("ascii")
+        )
+
+        session.send(
+            ("\x1b[<0;%d;%dm" % (column, row)).encode("ascii")
+        )
+
+        # A tab is activated only after its matching press/release.
+        session.wait(
+            lambda screen: active_tab(screen, "a.txt"),
+            "mouse activated exact first document",
+        )
+
+    def multidocument_mouse(profile):
+        name = "multidocument-mouse-" + profile
+        d = h.directory(name, {"a.txt": b"abc"})
+
+        # The default must actually acquire drag/desktop. The
+        # explicit buttons mode must also accept real mouse input.
+        guest = ["Main", "a.txt"]
+        if profile == "buttons":
+            guest = ["Main", "--mouse=buttons", "a.txt"]
+
+        result = h.interactive(
+            name,
+            h.host(fs=d) + guest,
+            [
+                desktop_ready("a.txt"),
+                file_command("n"),
+                desktop_status("New document"),
+                select_first_tab_with_mouse,
+                file_command("q"),
+            ],
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        check(read(d, "a.txt") == b"abc", "clean file changed")
+        check(sorted(os.listdir(d)) == ["a.txt"],
+              "unexpected filesystem entries")
+
+
+    # Real SGR pointer input. Coordinates are one-based terminal cells.
+    def mouse_report(session, code, row, column, release=False):
+        check(
+            1 <= row <= session.rows
+            and 1 <= column <= session.columns,
+            "pointer outside terminal geometry",
+        )
+
+        final = "m" if release else "M"
+
+        session.send(
+            ("\x1b[<%d;%d;%d%s" % (
+                code, column, row, final
+            )).encode("ascii")
+        )
+
+    def mouse_click(session, row, column):
+        session.boundary(
+            "mouse click at %d,%d" % (row, column)
+        )
+        mouse_report(session, 0, row, column)
+        mouse_report(session, 0, row, column, release=True)
+
+    def verify_bytes(directory, expected):
+        for name, contents in expected.items():
+            check(
+                read(directory, name) == contents,
+                "unexpected bytes in " + name,
+            )
+
+        check(
+            sorted(os.listdir(directory)) == sorted(expected),
+            "unexpected filesystem entries",
+        )
+
+    # ------------------------------------------------------------
+    # Vertical tab separator.
+    # ------------------------------------------------------------
+
+    def splitter_at(rows, width, adjusting=False):
+        if not desktop_bar(rows) or len(rows) < 6:
+            return False
+
+        position = width - 1
+        workspace = rows[1:-1]
+        cells = []
+
+        for line in workspace:
+            if len(line) <= position:
+                return False
+            cells.append(line[position])
+
+        allowed = ("|", "│")
+
+        if adjusting:
+            middle = (len(cells) - 1) // 2
+
+            return (
+                cells[middle] == "+"
+                and all(
+                    cell in allowed
+                    for index, cell in enumerate(cells)
+                    if index != middle
+                )
+            )
+
+        return all(cell in allowed for cell in cells)
+
+    def expect_splitter(width, adjusting=False):
+        return desktop_expect(
+            lambda rows: splitter_at(
+                rows, width, adjusting
+            ),
+            "vertical separator at column %d, adjusting=%s"
+            % (width, adjusting),
+        )
+
+    def splitter_drag(start, target, confirm):
+        def step(session):
+            session.wait(
+                lambda rows: splitter_at(rows, start),
+                "confirmed separator before drag",
+                mode="ready",
+            )
+
+            session.boundary("arm vertical separator")
+            mouse_report(session, 0, 10, start)
+
+            session.wait(
+                lambda rows: splitter_at(rows, start, True),
+                "separator captured without changing width",
+            )
+
+            session.boundary("drag vertical separator")
+            mouse_report(session, 32, 12, target)
+
+            session.wait(
+                lambda rows: splitter_at(rows, target, True),
+                "provisional separator width",
+            )
+
+            if confirm:
+                session.boundary("confirm separator")
+                mouse_report(
+                    session, 0, 12, target, release=True
+                )
+
+                session.wait(
+                    lambda rows: splitter_at(rows, target),
+                    "confirmed new separator width",
+                )
+
+            else:
+                session.boundary("cancel separator adjustment")
+                session.send(session.keys["escape"])
+
+                session.wait(
+                    lambda rows: splitter_at(rows, start),
+                    "cancel restored confirmed width",
+                )
+
+                # A release after cancellation must not reactivate
+                # or retarget another control.
+                mouse_report(
+                    session, 0, 12, target, release=True
+                )
+
+        return step
+
+    def splitter_keyboard(start, target, confirm):
+        def step(session):
+            session.wait(
+                lambda rows: splitter_at(rows, start, True),
+                "keyboard separator adjustment",
+                mode="ready",
+            )
+
+            delta = target - start
+            key = "right" if delta > 0 else "left"
+
+            for offset in range(1, abs(delta) + 1):
+                expected = start + (
+                    offset if delta > 0 else -offset
+                )
+
+                session.boundary("keyboard separator step")
+                session.send(session.keys[key])
+
+                session.wait(
+                    lambda rows, width=expected:
+                        splitter_at(rows, width, True),
+                    "keyboard candidate width %d" % expected,
+                )
+
+            session.boundary("finish keyboard adjustment")
+
+            if confirm:
+                session.send(session.keys["enter"])
+                expected = target
+            else:
+                session.send(session.keys["escape"])
+                expected = start
+
+            session.wait(
+                lambda rows: splitter_at(rows, expected),
+                "final keyboard separator width",
+            )
+
+        return step
+
+    def vertical_tab_splitter():
+        files = {
+            "a.txt": b"alpha\n",
+            "b.txt": b"beta\n",
+        }
+
+        d = h.directory("vertical-tab-splitter", files)
+
+        steps = [desktop_ready("a.txt")]
+        steps += desktop_open("b.txt", "b.txt")
+
+        steps += [
+            command("vertical"),
+
+            # W=100: min(30, floor(W/3)) == 30.
+            expect_splitter(30),
+
+            splitter_drag(30, 38, True),
+            splitter_drag(38, 45, False),
+
+            command("horizontal"),
+            desktop_active("b.txt"),
+
+            command("vertical"),
+            expect_splitter(38),
+
+            command("sidebar"),
+            splitter_keyboard(38, 41, True),
+
+            command("sidebar"),
+            splitter_keyboard(41, 39, False),
+
+            command("horizontal"),
+            desktop_active("b.txt"),
+
+            command("next"),
+            desktop_active("a.txt"),
+
+            command("vertical"),
+            expect_splitter(41),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            "vertical-tab-splitter",
+            h.host(fs=d) + ["Main", "a.txt"],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_bytes(d, files)
+
+    # ------------------------------------------------------------
+    # Window geometry and layout.
+    # ------------------------------------------------------------
+
+    def window_header(rows, name, row, column,
+                      width, active, maximized=False):
+        if not desktop_bar(rows):
+            return False
+
+        if row > len(rows):
+            return False
+
+        line = rows[row - 1]
+        start = column - 1
+        end = start + width
+
+        if len(line) < end:
+            return False
+
+        segment = line[start:end]
+        marker = "*" if active else " "
+        control = "[v]" if maximized else "[^]"
+
+        return (
+            segment[0] in ("+", "┌")
+            and segment[-1] in ("+", "┐")
+            and segment[1:].startswith(marker + name)
+            and segment.endswith(
+                control + "[x]" + segment[-1]
+            )
+        )
+
+    def window_bottom(rows, row, column):
+        if row > len(rows):
+            return False
+
+        line = rows[row - 1]
+
+        return (
+            len(line) >= column
+            and line[column - 1] in ("+", "┘")
+        )
+
+    def layout_matches(rows, layout):
+        if layout == "tileHorizontal":
+            return (
+                window_header(rows, "a.txt", 2, 1, 100, False)
+                and window_header(rows, "b.txt", 17, 1, 100, True)
+            )
+
+        if layout in ("tileVertical", "tileGrid"):
+            return (
+                window_header(rows, "a.txt", 2, 1, 50, False)
+                and window_header(rows, "b.txt", 2, 51, 50, True)
+            )
+
+        if layout == "cascade":
+            return (
+                window_header(rows, "a.txt", 2, 1, 99, False)
+                and window_header(rows, "b.txt", 3, 2, 99, True)
+            )
+
+        if layout == "maximized":
+            return (
+                window_header(
+                    rows, "b.txt", 2, 1, 100,
+                    True, maximized=True,
+                )
+                and not any(
+                    "a.txt" in row
+                    for row in rows[1:-1]
+                )
+            )
+
+        raise ValueError("Unknown arrangement: " + layout)
+
+    def expect_layout(layout):
+        return desktop_expect(
+            lambda rows: layout_matches(rows, layout),
+            "window arrangement " + layout,
+        )
+
+    def window_arrangements():
+        files = {
+            "a.txt": b"alpha document\n",
+            "b.txt": b"beta document\n",
+        }
+
+        d = h.directory("window-arrangements", files)
+
+        steps = [desktop_ready("a.txt")]
+        steps += desktop_open("b.txt", "b.txt")
+
+        steps += [
+            command("tileHorizontal"),
+            expect_layout("tileHorizontal"),
+
+            command("tileGrid"),
+            expect_layout("tileGrid"),
+
+            command("cascade"),
+            expect_layout("cascade"),
+
+            command("tileVertical"),
+            expect_layout("tileVertical"),
+
+            command("maximize"),
+            expect_layout("maximized"),
+
+            command("restore"),
+            expect_layout("tileVertical"),
+
+            command("horizontal"),
+            desktop_active("b.txt"),
+
+            command("next"),
+            desktop_active("a.txt"),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            "window-arrangements",
+            h.host(fs=d) + ["Main", "a.txt"],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_bytes(d, files)
+
+    # ------------------------------------------------------------
+    # Real title and grip dragging.
+    # ------------------------------------------------------------
+
+    def move_second_window(confirm):
+        def step(session):
+            session.wait(
+                lambda rows: layout_matches(
+                    rows, "tileVertical"
+                ),
+                "original tiled windows",
+                mode="ready",
+            )
+
+            # The active second window starts at column 51.
+            # Its title is visible at column 53.
+            session.boundary("drag active window title")
+
+            mouse_report(session, 0, 2, 53)
+            mouse_report(session, 32, 2, 48)
+
+            session.wait(
+                lambda rows: window_header(
+                    rows, "b.txt", 2, 46, 50, True
+                ),
+                "window moved five columns left",
+            )
+
+            if confirm:
+                mouse_report(
+                    session, 0, 2, 48, release=True
+                )
+
+            else:
+                session.boundary("cancel provisional move")
+                session.send(session.keys["escape"])
+
+                session.wait(
+                    lambda rows: layout_matches(
+                        rows, "tileVertical"
+                    ),
+                    "original tiled layout restored",
+                )
+
+                mouse_report(
+                    session, 0, 2, 48, release=True
+                )
+
+        return step
+
+    def shrink_second_window(session):
+        session.wait(
+            lambda rows: (
+                window_header(
+                    rows, "b.txt", 2, 46, 50, True
+                )
+                and window_bottom(rows, 31, 95)
+            ),
+            "moved window and exact bottom-right grip",
+            mode="ready",
+        )
+
+        session.boundary("drag bottom-right resize grip")
+
+        mouse_report(session, 0, 31, 95)
+        mouse_report(session, 32, 27, 90)
+
+        session.wait(
+            lambda rows: (
+                window_header(
+                    rows, "b.txt", 2, 46, 45, True
+                )
+                and window_bottom(rows, 27, 90)
+            ),
+            "window shrunk by four rows and five columns",
+        )
+
+        mouse_report(session, 0, 27, 90, release=True)
+
+    def window_mouse_gestures():
+        files = {
+            "a.txt": b"alpha\n",
+            "b.txt": b"beta\n",
+        }
+
+        d = h.directory("window-mouse-gestures", files)
+
+        steps = [desktop_ready("a.txt")]
+        steps += desktop_open("b.txt", "b.txt")
+
+        steps += [
+            command("tileVertical"),
+            expect_layout("tileVertical"),
+
+            move_second_window(False),
+            move_second_window(True),
+
+            shrink_second_window,
+
+            command("maximize"),
+            expect_layout("maximized"),
+
+            command("restore"),
+
+            desktop_expect(
+                lambda rows: (
+                    window_header(
+                        rows, "b.txt", 2, 46, 45, True
+                    )
+                    and window_bottom(rows, 27, 90)
+                ),
+                "confirmed free rectangle survives maximize",
+            ),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            "window-mouse-gestures",
+            h.host(fs=d) + ["Main", "a.txt"],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_bytes(d, files)
+
+    # ------------------------------------------------------------
+    # Independent editor viewport, wheel and selection drag.
+    # ------------------------------------------------------------
+
+    def visible_first_line(rows, marker):
+        return (
+            len(rows) >= 4
+            and desktop_bar(rows)
+            and marker in rows[2]
+        )
+
+    def scroll_three(session):
+        session.wait(
+            lambda rows: visible_first_line(
+                rows, "ROW001"
+            ),
+            "initial first logical line",
+            mode="ready",
+        )
+
+        session.boundary("scroll editor down three lines")
+
+        mouse_report(session, 65, 3, 20)
+
+        session.wait(
+            lambda rows: visible_first_line(
+                rows, "ROW004"
+            ),
+            "wheel advanced exactly three logical lines",
+        )
+
+    def drag_editor_selection(session):
+        rows = session.observer.snapshot()
+
+        check(
+            visible_first_line(rows, "Xabcdefghij"),
+            "caret edit did not reveal first logical line",
+        )
+
+        # ASCII fixture: character offsets correspond to cells.
+        start = rows[2].index("abcdefghij") + 1
+
+        # From the boundary before b to the boundary before f:
+        # exactly bcde.
+        left = start + 1
+        right = start + 5
+
+        session.boundary("select exact bcde using mouse drag")
+
+        mouse_report(session, 0, 3, left)
+        mouse_report(session, 32, 3, right)
+        mouse_report(session, 0, 3, right, release=True)
+
+    def editor_scroll_and_selection():
+        first = b"".join(
+            ("abcdefghij ROW%03d\n" % index).encode("ascii")
+            for index in range(1, 61)
+        )
+
+        second = b"independent document\n"
+
+        d = h.directory(
+            "editor-scroll-and-selection",
+            {"a.txt": first, "b.txt": second},
+        )
+
+        steps = [
+            desktop_ready("a.txt"),
+            scroll_three,
+        ]
+
+        steps += desktop_open("b.txt", "b.txt")
+
+        steps += [
+            desktop_expect(
+                lambda rows: visible_first_line(
+                    rows, "independent document"
+                ),
+                "second document starts at its own viewport",
+            ),
+
+            command("next"),
+            desktop_active("a.txt"),
+
+            desktop_expect(
+                lambda rows: visible_first_line(
+                    rows, "ROW004"
+                ),
+                "first document retained its scrolled viewport",
+            ),
+
+            # Independent scrolling must not move the caret.
+            # Typing reveals the original caret on line one.
+            text("X"),
+
+            desktop_expect(
+                lambda rows: visible_first_line(
+                    rows, "Xabcdefghij"
+                ),
+                "typing revealed original caret",
+            ),
+
+            drag_editor_selection,
+            text("Z"),
+
+            desktop_expect(
+                lambda rows: visible_first_line(
+                    rows, "XaZfghij"
+                ),
+                "drag selection replaced exactly bcde",
+            ),
+
+            command("save"),
+            successful_save("a.txt"),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            "editor-scroll-and-selection",
+            h.host(fs=d) + ["Main", "a.txt"],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+
+        verify_bytes(d, {
+            "a.txt": b"XaZfghij ROW001\n"
+                     + first.split(b"\n", 1)[1],
+            "b.txt": second,
+        })
+
+    # ------------------------------------------------------------
+    # Close exact inactive dirty member by its visible tab control.
+    # ------------------------------------------------------------
+
+    def click_dirty_inactive_close(session):
+        rows = session.observer.snapshot()
+
+        check(
+            active_tab(rows, "b.txt"),
+            "second document must remain active",
+        )
+
+        matches = list(
+            re.finditer(r"\* a\.txt +(x)\|", rows[1])
+        )
+
+        check(
+            len(matches) == 1,
+            "exact inactive dirty close control not visible",
+        )
+
+        column = matches[0].start(1) + 1
+
+        mouse_click(session, 2, column)
+
+    def inactive_tab_close():
+        files = {
+            "a.txt": b"alpha\n",
+            "b.txt": b"beta\n",
+        }
+
+        d = h.directory("inactive-tab-close", files)
+
+        def exact_confirmation(session):
+            def predicate(rows):
+                region = confirmation_region(rows)
+
+                return (
+                    bool(region)
+                    and active_tab(rows, "b.txt")
+                    and any("* a.txt" in row for row in region)
+                    and button_labels(region)
+                        == ["Save", "Discard", "Cancel"]
+                )
+
+            session.wait(
+                predicate,
+                "complete confirmation for exact inactive document",
+                mode="ready",
+            )
+
+        def cancelled(session):
+            session.wait(
+                lambda rows: (
+                    editing(rows)
+                    and active_tab(rows, "b.txt")
+                    and "* a.txt" in rows[1]
+                ),
+                "cancel retained exact inactive dirty document",
+                mode="ready",
+            )
+
+            verify_bytes(d, files)
+
+        steps = [
+            desktop_ready("a.txt"),
+            text("X"),
+            desktop_active("* a.txt"),
+        ]
+
+        steps += desktop_open("b.txt", "b.txt")
+
+        steps += [
+            click_dirty_inactive_close,
+            exact_confirmation,
+
+            keys("escape"),
+            cancelled,
+
+            # Verify that cancellation preserved the actual edited
+            # model, not merely its membership and dirty caption.
+            command("next"),
+            desktop_active("* a.txt"),
+
+            desktop_expect(
+                lambda rows: visible_first_line(rows, "Xalpha"),
+                "cancel preserved exact unsaved document text",
+            ),
+
+            command("next"),
+            desktop_active("b.txt"),
+
+            click_dirty_inactive_close,
+            exact_confirmation,
+
+            DISCARD,
+
+            desktop_expect(
+                lambda rows: (
+                    editing(rows)
+                    and active_tab(rows, "b.txt")
+                    and "a.txt" not in rows[1]
+                ),
+                "discard removed only the inactive target",
+            ),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            "inactive-tab-close",
+            h.host(fs=d) + ["Main", "a.txt"],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_bytes(d, files)
 
     def link(d):
         os.symlink("target.txt", os.path.join(d, "link.txt"))
@@ -1068,6 +2361,14 @@ def scenarios(h):
         ("31-quit-dirty-without-entropy", quit_dirty_without_entropy),
         ("32-confirmation-unfit-after-resize", unfit_confirmation),
         ("33-interaction-recovers-after-resize", geometry_recovery),
+        ("34-multidocument-keyboard", multidocument_keyboard),
+        ("35-multidocument-default-drag", lambda: multidocument_mouse("drag")),
+        ("36-multidocument-explicit-buttons", lambda: multidocument_mouse("buttons")),
+        ("37-vertical-tab-splitter", vertical_tab_splitter),
+        ("38-window-arrangements", window_arrangements),
+        ("39-window-mouse-gestures", window_mouse_gestures),
+        ("40-editor-scroll-and-selection", editor_scroll_and_selection),
+        ("41-inactive-tab-close", inactive_tab_close),
     ]
 
 

@@ -4,9 +4,8 @@ This tutorial starts the Editor, shows its help and leaves it again.
 
 ## Prerequisites
 
-- A Native Protos distribution built from revision
-  `4895fea9d5c79114f4c595ff836b1f9db797d7d3` or a later compatible one,
-  with `protos` on your `PATH`.
+- A compatible Native Protos distribution, as described in the
+  [application README](../README.md), with `protos` on your `PATH`.
 - A real terminal (not a pipe), and the system libraries
   `libncursesw.so.6` and `libc.so.6`.
 
@@ -30,19 +29,24 @@ protos run \
     Main
 ```
 
-Expected: a header reading `ProtosEdit  (unnamed)`, an empty document
-with line number 1 and the editor's own `Ln 1 Col 1` indicator, a message
-line `Ready` and a status line `Esc Commands | Clean | Mark off`.
+Expected: a permanent File/Edit/Search/View/Window/Help menu, an active
+Untitled tab, an empty editor with line number 1 and `Ln 1 Col 1`, and a footer
+showing `Clean | Mark off`.
 
-Type `hello`. The header gains `[Modified]` and the status line shows
-`MODIFIED`.
+Type `hello`. The document caption gains a dirty `* ` prefix and the footer
+shows `MODIFIED`. Open File / New to create a second independent document.
+Switch with Window / Previous or Next (F6 when available). Neither document
+is replaced. Close an unmodified document with File / Close; closing the last
+document leaves the menu active.
 
-Leave: press **Escape**, then **Up** (the menu wraps to **Quit**), then
-**Enter**. Because the document is modified, a confirmation appears. The terminal is restored and the exit status is 0.
+To leave, press Escape, choose File / Quit and press Enter. Without Filesystem
+and Entropy, Save is disabled (`!`) and dirty confirmation offers Cancel
+(focused first) and Discard. Press Tab and Enter to discard each chosen dirty
+document, or Escape to cancel Quit without discarding any document.
 
-Without Filesystem and Entropy grants, Save is shown as `(unavailable)`
-(rows marked `-` at the start) in the menu, and the confirmation offers only
-**Cancel** (focused) and **Discard**: press Tab and Enter to discard.
+For keyboard-only input add `--mouse=none` after Main. The default drag
+profile supports mouse dragging and desktop function keys; `--mouse=buttons`
+selects buttons and basic keys. Every command remains reachable through menus.
 
 ## Negative cases
 

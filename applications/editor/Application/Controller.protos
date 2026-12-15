@@ -1,0 +1,518 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/guillermomolina/protos-tools
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+//! Executes application requests after the desktop guard is released.
+//! Modal choices bind exact session identities. Quit gathers all decisions
+//! before performing independently approved publications.
+
+Arrays: import("std:collections/array")
+Document: import("./Document.protos")
+Documents: import("./Documents.protos")
+Persistence: import("./Persistence.protos")
+Commands: import("./Commands.protos")
+Desktop: import("./Desktop.protos")
+
+known: (app, session) =>
+    (session !== null) && (Documents.indexOf(app, session) >= 0)
+
+report: (app, session, message) => {
+    if(known(app, session)) {
+        Document.report(session, message)
+    } else {
+        Documents.report(app, message)
+    }
+    null
+}
+
+choice: (id, label) => {
+    option: { id: id; label: label }.freeze()
+    option
+}
+
+// A cancellation never discards a document or rolls back publication.
+cancel: (app, ui, session, message: "Cancelled") => {
+    if(ui.modal !== null) { Desktop.clearOverlay(ui) }
+    ui.quit = null
+    report(app, session, message)
+}
+
+unsaved: (screen, app, ui, session, action) => {
+    choices: Array(choice("cancel", "Cancel"), choice("discard", "Discard"))
+    if(Commands.canSave(app)) {
+        choices = Array(
+            choice("save", "Save"),
+            choice("discard", "Discard"),
+            choice("cancel", "Cancel"))
+    }
+    entry: Desktop.entryFor(ui, session)
+    title: Persistence.pathText(session.path)
+    if(entry !== null) {
+        title = Desktop.titleText(session, entry.serial)
+    }
+    label: Desktop.caption(screen, title)
+    Desktop.confirmation(ui, session, "Unsaved changes",
+        Array(label, "Save changes before continuing?"),
+        choices,
+        data: {
+            kind: "unsaved"
+            action: action
+            text: session.editor.text()
+        }.freeze())
+}
+
+conflict: (ui, session) =>
+    Desktop.confirmation(ui, session, "File changed on disk",
+        Array("The file differs from the saved baseline.",
+            "It was not overwritten."),
+        Array(
+            choice("cancel", "Cancel"),
+            choice("reload", "Reload"),
+            choice("saveAs", "Save As")),
+        data: { kind: "conflict" }.freeze())
+
+saveAsPrompt: (ui, session, after: null) => {
+    initial: ""
+    if(session.path !== null) {
+        initial = Persistence.pathText(session.path)
+    }
+    Desktop.prompt(ui, session, "Save As", "saveAs",
+        initial: initial, data: after)
+}
+
+/// Completes a previously authorized close or reload.
+finish: (app, session, action, discard: false) => {
+    if(known(app, session)) {
+        if(action == "close") {
+            Commands.closeDocument(app, session, discard: discard)
+        }
+        if(action == "reload") {
+            if(discard || !Document.dirty(session)) {
+                Commands.reload(app, target: session)
+            }
+        }
+    }
+    null
+}
+
+// ---- Quit: decision collection followed by publication -----------------
+
+sameMembers: (app, quit) => {
+    same: app.documents.size() == quit.members.size()
+    index: 0
+    while(same && (index < app.documents.size())) {
+        same = app.documents[index] === quit.members[index]
+        index = index + 1
+    }
+    same
+}
+
+/// A final dirty document must have an exact matching Discard decision.
+discardApproved: (quit, session) => {
+    approved: false
+    for(decision in quit.choices) {
+        if((decision.session === session) &&
+           (decision.action == "discard")) {
+            approved = decision.text == session.editor.text()
+        }
+    }
+    approved
+}
+
+advanceQuit: (screen, app, ui) => {
+    quit: ui.quit
+    (quit !== null).ifFalse(() => Error().signal())
+
+    if(!sameMembers(app, quit)) {
+        cancel(app, ui, null, message: "Quit cancelled: documents changed")
+    }
+
+    // Collect every decision without writing or discarding anything.
+    while((ui.quit !== null) && (ui.modal === null) &&
+          (quit.scan < quit.members.size())) {
+        session: quit.members[quit.scan]
+        if(Document.dirty(session)) {
+            unsaved(screen, app, ui, session, "quit")
+        } else {
+            quit.scan = quit.scan + 1
+        }
+    }
+
+    // Only after all decisions are collected, perform approved saves.
+    while((ui.quit !== null) && (ui.modal === null) &&
+          (quit.scan == quit.members.size()) &&
+          (quit.saveIndex < quit.choices.size())) {
+
+        decision: quit.choices[quit.saveIndex]
+        session: decision.session
+
+        if(session.editor.text() != decision.text) {
+            cancel(app, ui, session,
+                message: "Quit cancelled: document changed")
+        } else {
+            if(decision.action == "save") {
+                if(session.path === null) {
+                    saveAsPrompt(ui, session, after: "quit")
+                } else {
+                    saved: Commands.save(app, target: session)
+                    if((saved === true) && !Document.dirty(session)) {
+                        quit.saveIndex = quit.saveIndex + 1
+                    } else {
+                        // Retain the publication diagnostic and every document.
+                        ui.quit = null
+                        if(session.conflict) { conflict(ui, session) }
+                    }
+                }
+            } else {
+                quit.saveIndex = quit.saveIndex + 1
+            }
+        }
+    }
+
+    if((ui.quit !== null) && (ui.modal === null) &&
+       (quit.scan == quit.members.size()) &&
+       (quit.saveIndex == quit.choices.size())) {
+        valid: sameMembers(app, quit)
+        for(session in quit.members) {
+            if(Document.dirty(session)) {
+                if(!discardApproved(quit, session)) {
+                    valid = false
+                }
+            }
+        }
+
+        ui.quit = null
+        if(valid) {
+            // No member has been removed. The ordinary application exit
+            // now releases its resources and abandons approved unsaved text.
+            app.running = false
+        } else {
+            Documents.report(app, "Quit cancelled: documents changed")
+        }
+    }
+
+    null
+}
+
+beginQuit: (screen, app, ui) => {
+    ui.quit = {
+        members: app.documents
+        scan: 0
+        choices: Array()
+        saveIndex: 0
+    }
+    advanceQuit(screen, app, ui)
+}
+
+// ---- Save and modal completion -----------------------------------------
+
+saveFinished: (screen, app, ui, session, after) => {
+    if(Document.dirty(session)) {
+        ui.quit = null
+        Document.report(session, "Document changed after publication")
+    } else {
+        if(after == "quit") {
+            quit: ui.quit
+            if(quit !== null) {
+                quit.saveIndex = quit.saveIndex + 1
+                advanceQuit(screen, app, ui)
+            }
+        } else {
+            finish(app, session, after)
+        }
+    }
+    null
+}
+
+save: (screen, app, ui, session, after: null) => {
+    outcome: Commands.save(app, target: session)
+    if(outcome == "needsName") {
+        saveAsPrompt(ui, session, after: after)
+    } else {
+        if(outcome === true) {
+            saveFinished(screen, app, ui, session, after)
+        } else {
+            ui.quit = null
+            if(session.conflict) { conflict(ui, session) }
+        }
+    }
+    null
+}
+
+findNext: (session) => {
+    if(Commands.find(session.editor, session.lastQuery)) {
+        Document.report(session, "Found")
+        true
+    } else {
+        Document.report(session, "Not found: the selection is unchanged")
+        false
+    }
+}
+
+/// Answers the exact prompt record, never whichever document happens
+/// to be active when Enter is received.
+answer: (screen, app, ui, prompt) => {
+    session: prompt.session
+    text: prompt.editor.text()
+    action: prompt.action
+    Desktop.clearOverlay(ui)
+
+    if((action == "open") || (action == "saveAs")) {
+        path: Commands.promptPath(text)
+        if(path === null) {
+            ui.quit = null
+            report(app, session,
+                "Not a portable relative path: nothing was changed")
+        } else {
+            if(action == "open") {
+                Commands.openDocument(app, path)
+            } else {
+                if(Commands.saveAs(app, path, target: session)) {
+                    saveFinished(screen, app, ui, session, prompt.data)
+                } else {
+                    ui.quit = null
+                }
+            }
+        }
+    }
+
+    if((action == "find") || (action == "replaceFind")) {
+        if(text.size() == 0) {
+            Document.report(session, "The search text is empty")
+        } else {
+            session.lastQuery = text
+            if(findNext(session) && (action == "replaceFind")) {
+                Desktop.prompt(ui, session, "Replace with", "replaceWith")
+            }
+        }
+    }
+
+    if(action == "replaceWith") {
+        outcome: Commands.replaceMatch(
+            session.editor, session.lastQuery, text)
+        if(outcome == "replaced") {
+            Document.report(session, "Replaced one match")
+        }
+        if(outcome == "noMatch") {
+            Document.report(session, "The selection is no longer the match")
+        }
+        if(outcome == "tooLarge") {
+            Document.report(session, Commands.limitRefusal)
+        }
+    }
+
+    if(action == "gotoLine") {
+        problem: Commands.gotoLine(session.editor, text)
+        if(problem !== null) { Document.report(session, problem) }
+    }
+
+    null
+}
+
+/// Handles only a choice offered by the exact installed confirmation.
+settle: (screen, app, ui, modal, selected) => {
+    offered: false
+    for(option in modal.choices) {
+        if(option.id == selected) { offered = true }
+    }
+
+    if(offered) {
+        session: modal.session
+        data: modal.data
+        Desktop.clearOverlay(ui)
+
+        if(selected == "cancel") {
+            cancel(app, ui, session)
+        } else {
+            if(selected != "dismiss") {
+                if(data.kind == "unsaved") {
+                    if(session.editor.text() != data.text) {
+                        cancel(app, ui, session,
+                            message: "Cancelled: document changed")
+                    } else {
+                        if(data.action == "quit") {
+                            quit: ui.quit
+                            valid: false
+                            if(quit !== null) {
+                                if(quit.scan < quit.members.size()) {
+                                    valid = quit.members[quit.scan] === session
+                                }
+                            }
+                            if(valid) {
+                                quit.choices = Arrays.append(quit.choices, {
+                                    session: session
+                                    action: selected
+                                    text: data.text
+                                }.freeze())
+                                quit.scan = quit.scan + 1
+                                advanceQuit(screen, app, ui)
+                            } else {
+                                cancel(app, ui, session)
+                            }
+                        } else {
+                            if(selected == "discard") {
+                                finish(app, session, data.action, discard: true)
+                            }
+                            if(selected == "save") {
+                                save(screen, app, ui, session,
+                                    after: data.action)
+                            }
+                        }
+                    }
+                }
+
+                if(data.kind == "conflict") {
+                    if(selected == "reload") {
+                        if(Document.dirty(session)) {
+                            unsaved(screen, app, ui, session, "reload")
+                        } else {
+                            finish(app, session, "reload")
+                        }
+                    }
+                    if(selected == "saveAs") {
+                        saveAsPrompt(ui, session)
+                    }
+                }
+            }
+        }
+    }
+    null
+}
+
+// ---- Deferred command execution ----------------------------------------
+
+command: (screen, app, ui, id, session) => {
+    if(id == "quit") {
+        beginQuit(screen, app, ui)
+    } else {
+        if(!Desktop.layout(ui, app, id, session)) {
+            if(id == "about") {
+                Desktop.about(ui)
+            } else {
+                if(id == "new") { Commands.newDocument(app) }
+                if(id == "open") {
+                    if(app.fs !== null) {
+                        Desktop.prompt(ui, session, "Open file", "open")
+                    }
+                }
+
+                if(known(app, session)) {
+                    if((id == "close") || (id == "reload")) {
+                        if(Document.dirty(session)) {
+                            unsaved(screen, app, ui, session, id)
+                        } else {
+                            finish(app, session, id)
+                        }
+                    }
+
+                    if(id == "save") {
+                        save(screen, app, ui, session)
+                    }
+                    if(id == "saveAs") {
+                        if(Commands.canSave(app)) {
+                            saveAsPrompt(ui, session)
+                        }
+                    }
+
+                    if(id == "find") {
+                        initial: ""
+                        if(session.lastQuery !== null) {
+                            initial = session.lastQuery
+                        }
+                        Desktop.prompt(ui, session, "Find", "find",
+                            initial: initial)
+                    }
+                    if(id == "findNext") {
+                        if(session.lastQuery !== null) {
+                            findNext(session)
+                        }
+                    }
+                    if(id == "replace") {
+                        Desktop.prompt(ui, session, "Replace: find",
+                            "replaceFind")
+                    }
+                    if(id == "gotoLine") {
+                        Desktop.prompt(ui, session, "Go to line", "gotoLine")
+                    }
+
+                    if(id == "mark") { Commands.toggleMark(session) }
+                    if(id == "copy") { Commands.copy(session) }
+                    if(id == "cut") { Commands.cut(session) }
+                    if(id == "paste") { Commands.paste(session) }
+                    if(id == "undo") { Commands.undo(session) }
+                    if(id == "redo") { Commands.redo(session) }
+
+                    if(id == "systemCopy") {
+                        if(app.clipboard !== null) {
+                            Commands.systemCopy(session, app.clipboard)
+                        }
+                    }
+                    if(id == "systemPaste") {
+                        if(app.clipboard !== null) {
+                            Commands.systemPaste(session, app.clipboard)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    null
+}
+
+/// Executes one deferred request. Stale modal identities and removed
+/// documents cannot authorize an operation on another session.
+execute: (screen, app, ui, pending) => {
+    if(pending !== null) {
+        kind: pending.kind
+        session: pending.session
+
+        if((kind == "answer") || (kind == "choice") ||
+           (kind == "cancel")) {
+            modal: pending.data
+            if(kind == "choice") { modal = pending.data.modal }
+
+            if((ui.modal !== null) && (modal === ui.modal) &&
+               (modal.session === session)) {
+                if((session !== null) && !known(app, session)) {
+                    cancel(app, ui, null,
+                        message: "Cancelled: document is no longer open")
+                } else {
+                    if(kind == "cancel") {
+                        cancel(app, ui, session)
+                    }
+                    if(kind == "answer") {
+                        answer(screen, app, ui, modal)
+                    }
+                    if(kind == "choice") {
+                        settle(screen, app, ui, modal, pending.data.choice)
+                    }
+                }
+            }
+        } else {
+            if((ui.modal === null) && (ui.quit === null)) {
+                if((session === null) || known(app, session)) {
+                    if(Desktop.enabled(ui, app, kind)) {
+                        command(screen, app, ui, kind, session)
+                    }
+                }
+            }
+        }
+    }
+    ui
+}
+
+/// Delivers an event once to the real desktop, then executes its request.
+dispatch: (screen, app, ui, event) =>
+    execute(screen, app, ui, Desktop.dispatch(app, ui, event))

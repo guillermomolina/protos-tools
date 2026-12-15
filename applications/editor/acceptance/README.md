@@ -66,7 +66,7 @@ Options:
 A focal run exits 0 only when at least one scenario is selected and every
 selected scenario passes. An empty selection fails clearly. `SKIPPED`
 scenarios do not fail a focal run; selected `NOT RUN` and `FAIL` scenarios
-do. A full run requires all 33 scenarios to pass, including Wayland;
+do. A full run requires all 41 scenarios to pass, including Wayland;
 missing compositor configuration is `NOT RUN`. Failures accumulate and the
 remaining selected scenarios still run.
 
@@ -106,7 +106,15 @@ remaining selected scenarios still run.
 | 30 | 1 MiB document, Delete then insertion, Save | exact new content |
 | 31 | Dirty Quit without Entropy | Save not offered, Enter cancels, Discard exits |
 | 32 | Confirmation unfit after resize | visible refusal, dialog recovery, explicit Cancel then Quit/Discard, original bytes retained |
-| 33 | Interaction after restoring geometry | clipped refusal, editor recovery, subsequent edit and Save produce exact `Ra` |
+| 33 | Interaction after restoring geometry | unfit layout, editor recovery, subsequent edit and Save produce exact `Ra` |
+| 34 | Multi-document keyboard interaction | dirty Quit choices, cancellation, same-path activation, exact independent saves and empty desktop |
+| 35 | Default drag profile | real SGR tab click, exact active identity |
+| 36 | Explicit buttons profile | real SGR tab click, exact active identity |
+| 37 | Vertical tab splitter | mouse and keyboard confirmation, cancellation and retained width |
+| 38 | Window arrangements | tiles, grid, cascade, maximize and restore |
+| 39 | Window mouse gestures | exact title movement and grip resize, cancellation and restoration |
+| 40 | Editor scroll and selection | independent viewport, unchanged caret during scroll, exact drag replacement and bytes |
+| 41 | Inactive dirty-tab close | exact confirmation identity, cancel preserves unsaved text, discard removes only target |
 
 ## Evidence and logs
 
@@ -137,24 +145,19 @@ document, actual selected Save entry, menu disappearance, operation status,
 Saved footer and header association with no overlay or Modified marker.
 Exact file bytes remain an independent assertion after exit.
 
-Menu checks require the full heading, including its optional page suffix,
-and the exact selected label inside the menu region. Each Down waits for
-the intended selection; unavailable entries are still deliberately invoked.
-Save As checks the actual prompt and replaces exactly the fixture's five
-initial characters before verifying the new visible name. Confirmation
-checks inspect their title and button region, including capability-dependent
-button order; cancellation requires the region to disappear and editing to
-resume. Text snapshots do not encode focus styling: the initial focus
-contract is checked through activation effects (including initial Cancel).
+Current desktop checks distinguish the permanent menu, exact selected entries,
+active and dirty tab captions, command availability, modal buttons and footer.
+Menu navigation observes each selected entry. Confirmation cancellation requires
+its disappearance and recovery of editing; inactive-tab cancellation also
+checks the original unsaved text. Exact file bytes are checked independently.
+Real SGR press/drag/release reports exercise the public input path. Separator
+and window geometry are checked on observed rows; scrolling and selection
+are verified by visible logical lines and exact saved bytes.
 
-Resize checks require subsequent received PTY output and the expected
-application state. Compact 3x10 presentation and clipped `En`/`Enl` refusals
-are distinguished from the full 1x80 refusal. Clipping the observer alone
-does not prove an application redraw. Live scenarios 32 and 33 send no
-application input while unfit: neither has an acknowledgement that an ignored
-event was dispatched before geometry was restored. They verify visible
-refusal and recovery, followed by cancellation/discard or editing/saving,
-normal exit, exact file bytes and terminal restoration.
+Resize checks require received output and the expected application state. An
+unfit layout may produce no warning when the geometry cannot admit one. Live
+scenarios 32 and 33 verify recovery, not dispatch of input while unfit; the
+logical tests own deterministic ignored-input coverage.
 
 Two deterministic `PresentationTest.protos` tests hold the Screen fixture's
 geometry unfit while calling `Application.dispatch` directly. The editor
@@ -212,6 +215,25 @@ tests bring the Protos test inventory from 136 to 138; the 38 observer tests
 and 33 PTY scenarios remain. These corrections subsequently passed final integrated Native validation.
 Historical failures remain historical evidence.
 
+## Desktop 0.2.0 acceptance evidence (2026-12-15)
+
+The maintainer reported 49/49 observer tests and accumulated 39/41 Native PTY
+scenarios passing in focal runs, including real KDE Wayland clipboard and all
+five advanced desktop scenarios. Scenarios 29 and 30 failed before initial
+readiness on single-line 1 MiB fixtures. The same-size multiline diagnostic
+opened and restored the terminal. The public presenter comparison exposed a
+long-line first-draw regression tracked by
+[PERF081](https://github.com/guillermomolina/protos/issues/1531).
+
+The project owner separated the application feature delivery from PERF081.
+Manual KDE/Konsole visual acceptance also passed. Local evidence is under
+`results/local/tool020/`, including `batch-5c`, `batch-5c-corrected`,
+`batch-6`, `batch-7a` and `batch-7b`. The two timeout failures remain failures;
+full integrated `make check-all` has not passed for this release. The exact
+installed product revision was not captured. PERF081 owns remediation and
+retesting of scenarios 29/30. Both scenarios and the original timeout remain
+in the full suite. No skipped or failed scenario is counted as a pass.
+
 ## Optional historical replay
 
 From `applications/editor/acceptance`, using the existing evidence:
@@ -245,7 +267,7 @@ and cannot turn a failed live scenario into PASS.
 - Restoration after forced termination (SIGKILL) is not promised and not
   tested.
 
-## Final release validation
+## Historical release validation — 0.1.0
 
 Final integrated Native validation completed on 2026-12-13:
 
@@ -262,7 +284,6 @@ Validated using Protos Native 0.4.287-SNAPSHOT, product revision
 The final PTY evidence is recorded locally under
 `results/local/validation/editor-pty-native-20261213-131831`.
 
-The initial release remains a single-document terminal editor.
-Permanent menus, mouse interaction, window management, scrollbars
-and performance improvements are outside this release's scope.
-No performance benchmark or full terminal compatibility is claimed.
+The evidence above applies only to the initial single-document release,
+not to the multi-document desktop development. No full terminal
+compatibility or performance benchmark is claimed for that release.

@@ -26,7 +26,8 @@ Paths: import("std:io/paths")
 Application: import("self:Application")
 Support: import("./Support.protos")
 Document: Application.Document
-Presentation: Application.Presentation
+Desktop: Application.Desktop
+Documents: Application.Documents
 Commands: Application.Commands
 
 utf8: (text) => Encoding.UTF8.encode(text)
@@ -39,7 +40,7 @@ dirtyUntitled: (text) => {
     session
 }
 
-frame: (screen, app, ui) => Presentation.frame(screen, app, ui)
+frame: (screen, app, ui) => Desktop.frame(screen, app, ui)
 
 // A retained cleanup diagnostic record for `error`.
 cleanup: (error) => {
@@ -59,431 +60,632 @@ collector: () => {
     record
 }
 
+command: (screen, app, ui, id, target: null) => {
+    session: target
+    if(session === null) { session = app.session }
+    Application.execute(screen, app, ui, {
+        kind: id
+        session: session
+        data: null
+    }.freeze())
+}
+
+choose: (screen, app, ui, id) => {
+    modal: ui.modal
+    Application.execute(screen, app, ui, {
+        kind: "choice"
+        session: modal.session
+        data: { choice: id; modal: modal }.freeze()
+    }.freeze())
+}
+
+answer: (screen, app, ui, text) => {
+    modal: ui.modal
+    editor: modal.editor
+    editor.select(0, editor.text().size())
+    editor.replaceSelection(text)
+    Application.execute(screen, app, ui, {
+        kind: "answer"
+        session: modal.session
+        data: modal
+    }.freeze())
+}
+
 tests: Array(
-    Test("a normal geometry shows header, document, state and the widget position", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("hello.protos", "message: \"Hello\"\n"))
-        ui: Application.interaction()
-        Assertions.require(frame(screen, app, ui) == "editor")
-        Assertions.require(Support.shows(screen, "ProtosEdit"))
-        Assertions.require(Support.shows(screen, "hello.protos"))
-        Assertions.require(Support.shows(screen, "Esc Commands | Saved | Mark off"))
-        // The line/column indicator belongs to the public Editor presentation.
-        position: ""
-        for(put in screen.puts) {
-            if((put.row == 21) && put.reverse) {
-                Assertions.require(put.column == position.size())
-                position = position + put.text
-            }
-        }
-        Assertions.require((position == "Ln 1 Col 1") ||
-            (position == "plain Ln 1 Col 1"))
-        Assertions.require(screen.outside == 0)
-    }),
     Test("document state distinguishes Clean, New, Saved and Modified", () => {
-        Assertions.require(Presentation.state(Document.empty(null)) == "Clean")
-        Assertions.require(Presentation.state(Document.empty(Paths.parse("n.txt"))) == "New")
-        Assertions.require(Presentation.state(opened("a.txt", "a")) == "Saved")
-        Assertions.require(Presentation.state(dirtyUntitled("x")) == "Modified")
+        Assertions.require(Desktop.state(Document.empty(null)) == "Clean")
+        Assertions.require(Desktop.state(Document.empty(Paths.parse("n"))) == "New")
+        Assertions.require(Desktop.state(opened("a.txt", "a")) == "Saved")
+        Assertions.require(Desktop.state(dirtyUntitled("x")) == "Modified")
     }),
+
     Test("each frame clears and presents exactly once", () => {
         screen: Support.screen(24, 80)
-        app: Support.app(Document.empty(null))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        frame(screen, app, ui)
-        Assertions.require(screen.presents == 2)
-        Assertions.require(screen.clears == 2)
-    }),
-    Test("a small terminal drops decoration but keeps the editor", () => {
-        screen: Support.screen(4, 16)
         app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        Assertions.require(frame(screen, app, ui) == "editor")
-        Assertions.require(!Support.shows(screen, "ProtosEdit"))
+        ui: Desktop.create(screen, app)
+        frame(screen, app, ui)
+        frame(screen, app, ui)
+        Assertions.require(screen.clears == 2)
+        Assertions.require(screen.presents == 2)
         Assertions.require(screen.outside == 0)
     }),
-    Test("below the minimum geometry nothing is interactive", () => {
-        for(size in Array({ rows: 1; columns: 80 }, { rows: 24; columns: 3 }, { rows: 1; columns: 1 })) {
+
+    Test("small and unfit geometry never writes beyond Screen", () => {
+        for(size in Array(
+            { rows: 4; columns: 16 },
+            { rows: 1; columns: 80 },
+            { rows: 24; columns: 3 },
+            { rows: 1; columns: 1 })) {
             screen: Support.screen(size.rows, size.columns)
-            app: Support.app(opened("a.txt", "keep"))
-            ui: Application.interaction()
-            Assertions.require(frame(screen, app, ui) === null)
+            app: Support.app(opened("a.txt", "abc"))
+            ui: Desktop.create(screen, app)
+            frame(screen, app, ui)
             Assertions.require(screen.presents == 1)
             Assertions.require(screen.outside == 0)
-            Application.dispatch(screen, app, ui, Support.text("x"))
-            Assertions.require(app.session.editor.text() == "keep")
         }
-        wide: Support.screen(1, 80)
-        frame(wide, Support.app(opened("a.txt", "keep")), Application.interaction())
-        Assertions.require(Support.shows(wide, "Enlarge the terminal"))
     }),
-    Test("a resize event invalidates the target until a new frame", () => {
+
+    Test("no input edits a document before a published frame", () => {
         screen: Support.screen(24, 80)
         app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        screen.rows = 10
-        Application.dispatch(screen, app, ui, Support.resize(10, 80))
-        Assertions.require(ui.target === null)
+        ui: Desktop.create(screen, app)
         Application.dispatch(screen, app, ui, Support.text("x"))
         Assertions.require(app.session.editor.text() == "abc")
-        Assertions.require(frame(screen, app, ui) == "editor")
-        Application.dispatch(screen, app, ui, Support.text("x"))
-        Assertions.require(app.session.editor.text() == "xabc")
     }),
-    Test("editor recovery after unfit geometry ignores dispatched text without an edit", () => {
+
+    Test("resize and unfit recovery keep exact document state", () => {
         screen: Support.screen(24, 80)
         session: opened("a.txt", "a")
         app: Support.app(session)
-        ui: Application.interaction()
-        Assertions.require(frame(screen, app, ui) == "editor")
-        selection: session.editor.selection()
+        ui: Desktop.create(screen, app)
+        frame(screen, app, ui)
+
         revision: session.editor.revision()
-        Assertions.require(!Document.dirty(session))
+        selection: session.editor.selection()
+
         screen.rows = 1
         screen.columns = 3
         Application.dispatch(screen, app, ui, Support.resize(1, 3))
-        Assertions.require(frame(screen, app, ui) === null)
-        Assertions.require(ui.target === null)
+        frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.text("Q"))
+
         Assertions.require(session.editor.text() == "a")
+        Assertions.require(session.editor.revision() == revision)
         Assertions.require(session.editor.selection().anchor == selection.anchor)
         Assertions.require(session.editor.selection().caret == selection.caret)
-        Assertions.require(session.editor.revision() == revision)
         Assertions.require(!Document.dirty(session))
-        Assertions.require(frame(screen, app, ui) === null)
+
         screen.rows = 24
         screen.columns = 80
         Application.dispatch(screen, app, ui, Support.resize(24, 80))
-        Assertions.require(frame(screen, app, ui) == "editor")
-        Assertions.require(ui.target == "editor")
+        frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.text("R"))
+
         Assertions.require(session.editor.text() == "Ra")
-        Assertions.require(session.editor.selection().anchor == 1)
-        Assertions.require(session.editor.selection().caret == 1)
-        Assertions.require(Document.dirty(session))
         Assertions.require(session.editor.revision() == (revision + 1))
+        Assertions.require(Document.dirty(session))
         Assertions.require(session.editor.undo())
         Assertions.require(session.editor.text() == "a")
         Assertions.require(!Document.dirty(session))
     }),
-    Test("a geometry change without a resize event blocks the pending action", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(frame(screen, app, ui) == "menu")
-        ui.menuIndex = Commands.menu.size() - 1
-        screen.columns = 30
-        Application.dispatch(screen, app, ui, Support.key("enter"))
-        Assertions.require(app.running)
-        Assertions.require(ui.mode == "menu")
-        Assertions.require(ui.target === null)
-        Assertions.require(frame(screen, app, ui) == "menu")
-    }),
-    Test("no event is handled before a successful frame", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        Application.dispatch(screen, app, ui, Support.text("x"))
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(app.session.editor.text() == "abc")
-        Assertions.require(ui.mode == "edit")
-    }),
-    Test("Escape opens a visible menu with a selected entry", () => {
-        screen: Support.screen(30, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(frame(screen, app, ui) == "menu")
-        Assertions.require(Support.shows(screen, ">  New") || Support.shows(screen, "> New"))
-        Assertions.require(Support.shows(screen, "Quit"))
-    }),
-    Test("the menu is paginated when it does not fit", () => {
-        screen: Support.screen(12, 60)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(frame(screen, app, ui) == "menu")
-        Assertions.require(Support.shows(screen, "(1/"))
-        Assertions.require(!Support.shows(screen, "Quit"))
-        Application.dispatch(screen, app, ui, Support.key("end"))
-        frame(screen, app, ui)
-        Assertions.require(Support.shows(screen, "> Quit"))
-        Assertions.require(screen.outside == 0)
-    }),
-    Test("unavailable commands are marked even when narrow and never activated", () => {
-        screen: Support.screen(30, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        frame(screen, app, ui)
-        Assertions.require(Support.shows(screen, " -Save  (unavailable)"))
-        narrow: Support.screen(30, 10)
-        narrowUi: Application.interaction()
-        narrowUi.mode = "menu"
-        frame(narrow, app, narrowUi)
-        Assertions.require(Support.shows(narrow, " -Save"))
-        Assertions.require(narrow.outside == 0)
-        Application.activate(screen, app, ui, "save")
-        Assertions.require(app.session.status == "Save is unavailable")
-    }),
-    Test("a confirmation in one row is never answerable", () => {
-        screen: Support.screen(1, 80)
-        app: Support.app(dirtyUntitled("dirty"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.activate(screen, app, ui, "quit")
-        Assertions.require(ui.mode == "confirm")
-        Assertions.require(frame(screen, app, ui) === null)
-        Assertions.require(ui.confirm.active === null)
-        Application.dispatch(screen, app, ui, Support.key("enter"))
-        Assertions.require(app.running)
-        Assertions.require(app.session.editor.text() == "dirty")
-    }),
-    Test("a confirmation that stops fitting is deactivated and recovers", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(dirtyUntitled("dirty"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.activate(screen, app, ui, "quit")
-        Assertions.require(frame(screen, app, ui) == "confirm")
-        Assertions.require(ui.confirm.active !== null)
-        screen.rows = 1
-        Assertions.require(frame(screen, app, ui) === null)
-        Assertions.require(ui.confirm.active === null)
-        Application.dispatch(screen, app, ui, Support.key("enter"))
-        Assertions.require(app.running)
-        screen.rows = 24
-        Assertions.require(frame(screen, app, ui) == "confirm")
-        Assertions.require(ui.confirm.active !== null)
-    }),
-    Test("confirmation recovery after unfit geometry ignores dispatched Enter without publication", () => {
+
+    Test("silent geometry change invalidates pending editor input", () => {
         screen: Support.screen(24, 80)
         session: opened("a.txt", "a")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        frame(screen, app, ui)
+
+        screen.columns = 30
+        Application.dispatch(screen, app, ui, Support.text("Q"))
+        Assertions.require(session.editor.text() == "a")
+
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("R"))
+        Assertions.require(session.editor.text() == "Ra")
+    }),
+
+    Test("Escape opens the public menu and dismissal returns to editing", () => {
+        screen: Support.screen(24, 80)
+        session: opened("a.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("z"))
+        Assertions.require(session.editor.text() == "abc")
+
+        // Escape first returns from the File list to the menu bar.
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("z"))
+        Assertions.require(session.editor.text() == "abc")
+
+        // A second Escape closes the remaining menu level.
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("R"))
+        Assertions.require(session.editor.text() == "Rabc")
+    }),
+
+    Test("disabled public Save performs no publication", () => {
+        screen: Support.screen(24, 80)
+        app: Support.app(dirtyUntitled("dirty"))
+        ui: Desktop.create(screen, app)
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("f2"))
+        Assertions.require(ui.modal === null)
+        Assertions.require(Document.dirty(app.session))
+        Assertions.require(app.running)
+    }),
+
+    Test("dirty and mark indications are not color-only", () => {
+        screen: Support.screen(24, 80)
+        session: opened("a.txt", "a")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
         session.editor.replaceSelection("b")
+        Commands.toggleMark(session)
+        frame(screen, app, ui)
+
+        Assertions.require(ui.desktop.active().title() == "* a.txt")
+        Assertions.require(ui.status.text() == "MODIFIED | MARK ON | Mark set")
+    }),
+
+    Test("Quit collects every dirty decision before writing", () => {
+        screen: Support.screen(32, 100)
+        first: opened("a.txt", "a")
+        first.editor.replaceSelection("x")
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => { Error().signal() })
+        app: Support.app(first, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+
+        Commands.newDocument(app)
+        second: app.session
+        second.editor.replaceSelection("second")
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "quit")
+
+        Assertions.require(ui.modal.session === first)
+        choose(screen, app, ui, "save")
+        Assertions.require(io.calls.size() == 0)
+        Assertions.require(ui.modal.session === second)
+
+        choose(screen, app, ui, "cancel")
+
+        Assertions.require(app.running)
+        Assertions.require(ui.quit === null)
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(Document.dirty(first))
+        Assertions.require(Document.dirty(second))
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("Quit cancellation never applies an earlier Discard", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        app: Support.app(first)
+        Commands.newDocument(app)
+        second: app.session
+        second.editor.replaceSelection("second")
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "discard")
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(ui.modal.session === second)
+        choose(screen, app, ui, "cancel")
+
+        Assertions.require(app.running)
+        Assertions.require(first.editor.text() == "first")
+        Assertions.require(second.editor.text() == "second")
+        Assertions.require(app.documents.size() == 2)
+    }),
+
+    Test("Quit approved Discards stop only after the final decision", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        app: Support.app(first)
+        Commands.newDocument(app)
+        second: app.session
+        second.editor.replaceSelection("second")
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "discard")
+        Assertions.require(app.running)
+        choose(screen, app, ui, "discard")
+
+        Assertions.require(!app.running)
+        Assertions.require(ui.quit === null)
+        Assertions.require(app.documents.size() == 2)
+    }),
+
+    Test("Quit later failed save preserves earlier publication and all sessions", () => {
+        screen: Support.screen(32, 100)
+        first: opened("a.txt", "a")
+        second: opened("b.txt", "b")
+        first.editor.replaceSelection("x")
+        second.editor.replaceSelection("y")
+
+        success: Support.receipt(Support.resolved(null), true)
+        failure: Support.receipt(Support.failed(IOError {}), false)
+
+        io: Support.io(
+            Array(Support.at("b.txt", Support.regular(1))),
+            Array(Support.at("b.txt", utf8("b"))),
+            publish: (f, p, e, x, b, m) => {
+                result: failure
+                if(Paths.format(p) == "a.txt") { result = success }
+                result
+            })
+
+        app: Support.app(first, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+        Documents.add(app, second)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+        Assertions.require(io.calls.size() == 0)
+        choose(screen, app, ui, "save")
+
+        Assertions.require(app.running)
+        Assertions.require(ui.quit === null)
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(first.saved == "xa")
+        Assertions.require(!Document.dirty(first))
+        Assertions.require(second.saved == "b")
+        Assertions.require(Document.dirty(second))
+        Assertions.require(success.outcomeCalls == 1)
+        Assertions.require(failure.outcomeCalls == 1)
+    }),
+
+    Test("Quit later Save As cancellation preserves a completed Save As", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        second: dirtyUntitled("second")
+        receipt: Support.receipt(Support.resolved(null), true)
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => receipt)
+        app: Support.app(first, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+        Documents.add(app, second)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+        choose(screen, app, ui, "save")
+
+        Assertions.require(ui.modal.session === first)
+        Assertions.require(ui.modal.action == "saveAs")
+        answer(screen, app, ui, "first.txt")
+
+        Assertions.require(ui.modal.session === second)
+        Assertions.require(ui.modal.action == "saveAs")
+
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+
+        Assertions.require(app.running)
+        Assertions.require(ui.quit === null)
+        Assertions.require(Paths.format(first.path) == "first.txt")
+        Assertions.require(!Document.dirty(first))
+        Assertions.require(second.path === null)
+        Assertions.require(Document.dirty(second))
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(receipt.outcomeCalls == 1)
+    }),
+
+    Test("inactive dirty Close discards only its exact target", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        app: Support.app(first)
+        Commands.newDocument(app)
+        second: app.session
+        second.editor.replaceSelection("second")
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close", target: first)
+        Assertions.require(ui.modal.session === first)
+        choose(screen, app, ui, "discard")
+        frame(screen, app, ui)
+
+        Assertions.require(app.session === second)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(second.editor.text() == "second")
+        Assertions.require(Document.dirty(second))
+        Assertions.require(Desktop.entryFor(ui, first) === null)
+    }),
+
+    Test("inactive dirty Close saves its target without saving the active document", () => {
+        screen: Support.screen(32, 100)
+        first: opened("a.txt", "a")
+        first.editor.replaceSelection("x")
+        second: dirtyUntitled("second")
+        receipt: Support.receipt(Support.resolved(null), true)
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => {
+                Assertions.require(Paths.format(p) == "a.txt")
+                Assertions.require(Document.decode(b) == "xa")
+                receipt
+            })
+
+        app: Support.app(first, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+        Documents.add(app, second)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close", target: first)
+        choose(screen, app, ui, "save")
+
+        Assertions.require(app.session === second)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(!Document.dirty(first))
+        Assertions.require(Document.dirty(second))
+        Assertions.require(receipt.outcomeCalls == 1)
+    }),
+
+    Test("cancelling inactive Close leaves both exact documents", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        second: dirtyUntitled("second")
+        app: Support.app(first)
+        Documents.add(app, second)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close", target: first)
+        choose(screen, app, ui, "cancel")
+
+        Assertions.require(app.session === second)
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(first.editor.text() == "first")
+        Assertions.require(second.editor.text() == "second")
+    }),
+
+    Test("failed Save during Close keeps the dirty document", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "a")
+        session.editor.replaceSelection("x")
+        receipt: Support.receipt(Support.failed(IOError {}), false)
         io: Support.io(
             Array(Support.at("a.txt", Support.regular(1))),
             Array(Support.at("a.txt", utf8("a"))),
-            publish: (f, p, e, x, b, m) => { Assertions.require(false); null })
-        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
-        ui: Application.interaction()
-        baseline: session.original
-        saved: session.saved
-        path: session.path
-        selection: session.editor.selection()
-        revision: session.editor.revision()
+            publish: (f, p, e, x, b, m) => receipt)
+
+        app: Support.app(session, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close")
+        choose(screen, app, ui, "save")
+
+        Assertions.require(app.running)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(app.session === session)
         Assertions.require(Document.dirty(session))
-        Assertions.require(frame(screen, app, ui) == "editor")
-        Application.activate(screen, app, ui, "quit")
-        Assertions.require(frame(screen, app, ui) == "confirm")
-        Assertions.require(ui.target == "confirm")
-        Assertions.require(ui.confirm.active !== null)
-        Assertions.require(ui.confirm.choices[0] == "save")
+        Assertions.require(session.editor.text() == "xa")
+    }),
+
+    Test("a stale confirmation cannot close another document", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        second: dirtyUntitled("second")
+        app: Support.app(first)
+        Documents.add(app, second)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close", target: first)
+        previous: ui.modal
+        choose(screen, app, ui, "cancel")
+
+        command(screen, app, ui, "close", target: second)
+        current: ui.modal
+
+        Application.execute(screen, app, ui, {
+            kind: "choice"
+            session: first
+            data: { choice: "discard"; modal: previous }.freeze()
+        }.freeze())
+
+        Assertions.require(ui.modal === current)
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(Document.dirty(first))
+        Assertions.require(Document.dirty(second))
+        choose(screen, app, ui, "cancel")
+    }),
+
+    Test("removed modal target cannot authorize any publication", () => {
+        screen: Support.screen(32, 100)
+        first: dirtyUntitled("first")
+        second: dirtyUntitled("second")
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => { Error().signal() })
+        app: Support.app(first, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+        Documents.add(app, second)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs", target: first)
+        modal: ui.modal
+        modal.editor.replaceSelection("one.txt")
+
+        Commands.closeDocument(app, first, discard: true)
+        Application.execute(screen, app, ui, {
+            kind: "answer"
+            session: first
+            data: modal
+        }.freeze())
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(io.calls.size() == 0)
+        Assertions.require(app.session === second)
+        Assertions.require(second.path === null)
+        Assertions.require(Document.dirty(second))
+    }),
+
+    Test("hidden confirmation cannot Save, switch or discard background", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("dirty")
+        app: Support.app(session,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close")
+        modal: ui.modal
+        frame(screen, app, ui)
+
         screen.rows = 1
-        Application.dispatch(screen, app, ui, Support.resize(1, 80))
-        Assertions.require(frame(screen, app, ui) === null)
-        Assertions.require(ui.target === null)
-        Assertions.require(ui.confirm.active === null)
-        Application.dispatch(screen, app, ui, Support.key("enter"))
-        Assertions.require(app.running)
-        Assertions.require(app.session === session)
-        Assertions.require(session.editor.text() == "ba")
-        Assertions.require(session.editor.selection().anchor == selection.anchor)
-        Assertions.require(session.editor.selection().caret == selection.caret)
-        Assertions.require(session.editor.revision() == revision)
-        Assertions.require(session.original === baseline)
-        Assertions.require(session.saved == saved)
-        Assertions.require(session.path === path)
-        Assertions.require(Document.dirty(session))
-        Assertions.require(io.calls.size() == 0)
-        screen.rows = 24
-        Application.dispatch(screen, app, ui, Support.resize(24, 80))
-        Assertions.require(frame(screen, app, ui) == "confirm")
-        Assertions.require(ui.target == "confirm")
-        Assertions.require(ui.confirm.active !== null)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(ui.mode == "edit")
-        Assertions.require(ui.confirm === null)
-        Assertions.require(session.status == "Cancelled")
-        Assertions.require(app.running)
-        Assertions.require(app.session === session)
-        Assertions.require(session.editor.text() == "ba")
-        Assertions.require(session.editor.selection().anchor == selection.anchor)
-        Assertions.require(session.editor.selection().caret == selection.caret)
-        Assertions.require(session.editor.revision() == revision)
-        Assertions.require(session.original === baseline)
-        Assertions.require(session.saved == saved)
-        Assertions.require(session.path === path)
-        Assertions.require(Document.dirty(session))
-        Assertions.require(io.calls.size() == 0)
-    }),
-    Test("the drawn confirmation matches its measured extents", () => {
-        for(size in Array({ rows: 24; columns: 80 }, { rows: 10; columns: 40 }, { rows: 7; columns: 24 }, { rows: 4; columns: 12 })) {
-            screen: Support.screen(size.rows, size.columns)
-            app: Support.app(dirtyUntitled("dirty"))
-            ui: Application.interaction()
+        screen.columns = 3
+        Application.dispatch(screen, app, ui, Support.resize(1, 3))
+        for(key in Array("enter", "f2", "f6")) {
             frame(screen, app, ui)
-            Application.activate(screen, app, ui, "quit")
-            target: frame(screen, app, ui)
-            active: ui.confirm.active
-            Assertions.require((target == "confirm") == (active !== null))
-            if(active !== null) {
-                extents: active.measure()
-                Assertions.require(extents.minimumWidth <= size.columns)
-                Assertions.require(extents.minimumHeight <= size.rows)
-            }
-            Assertions.require(screen.outside == 0)
+            Application.dispatch(screen, app, ui, Support.key(key))
         }
-    }),
-    Test("a drawn confirmation offers Save, Discard and Cancel when Save can run", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(dirtyUntitled("dirty"), fs: Support.fsToken, entropy: Support.entropyToken)
-        ui: Application.interaction()
+
+        Assertions.require(ui.modal === modal)
+        Assertions.require(app.session === session)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(Document.dirty(session))
+
+        screen.rows = 32
+        screen.columns = 100
+        Application.dispatch(screen, app, ui, Support.resize(32, 100))
         frame(screen, app, ui)
-        Application.activate(screen, app, ui, "quit")
-        Assertions.require(frame(screen, app, ui) == "confirm")
-        Assertions.require(ui.confirm.choices[0] == "save")
-        Assertions.require(Support.shows(screen, "Discard"))
-        Assertions.require(Support.shows(screen, "Cancel"))
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(Document.dirty(session))
     }),
-    Test("Enter on a confirmation without Save keeps the document", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(dirtyUntitled("dirty"))
-        ui: Application.interaction()
+
+    Test("Unicode prompt uses exact text and refuses newline insertion", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "x \u{754c}\u{1f600} y")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "find")
+        for(event in Array(Support.text("\u{754c}"),
+            Support.text("\u{1f600}"))) {
+            frame(screen, app, ui)
+            Application.dispatch(screen, app, ui, event)
+        }
+
+        prompt: ui.modal
+        revision: prompt.editor.revision()
+
         frame(screen, app, ui)
-        Application.activate(screen, app, ui, "quit")
+        Assertions.signals(Error, () =>
+            Application.dispatch(screen, app, ui, Support.text("\n")))
+
+        Assertions.require(ui.modal === prompt)
+        Assertions.require(prompt.editor.revision() == revision)
+        Assertions.require(ui.modal.editor.text() == "\u{754c}\u{1f600}")
+        Assertions.require(session.editor.text() == "x \u{754c}\u{1f600} y")
+
         frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.key("enter"))
-        Assertions.require(app.running)
-        Assertions.require(app.session.editor.text() == "dirty")
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.lastQuery == "\u{754c}\u{1f600}")
+        Assertions.require(session.editor.selection().anchor == 2)
     }),
-    Test("prompts accept Unicode and stay single-line", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "x \u{754c}\u{1f600} y"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.activate(screen, app, ui, "find")
-        Assertions.require(frame(screen, app, ui) == "prompt")
-        Application.dispatch(screen, app, ui, Support.text("\u{754c}"))
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.text("\u{1f600}"))
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.text("\n"))
-        frame(screen, app, ui)
-        Assertions.require(ui.prompt.editor.text() == "\u{754c}\u{1f600}")
-        Application.dispatch(screen, app, ui, Support.key("enter"))
-        Assertions.require(ui.mode == "edit")
-        Assertions.require(app.lastQuery == "\u{754c}\u{1f600}")
-        Assertions.require(app.session.editor.selection().anchor == 2)
-    }),
-    Test("a multi-line initial value is not placed in a prompt", () => {
-        screen: Support.screen(24, 80)
-        prompt: Presentation.prompt(screen, "Save as", "saveAs", initial: "a\nb")
-        Assertions.require(prompt.editor.text() == "")
-        Assertions.require(Presentation.prompt(screen, "Save as", "saveAs", initial: "dir/b").editor.text() == "dir/b")
-    }),
-    Test("Escape cancels a prompt without changing the document", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.activate(screen, app, ui, "gotoLine")
+
+    Test("cancelling a prompt restores editing without applying its text", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "gotoLine")
         frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.text("9"))
         frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(ui.mode == "edit")
-        Assertions.require(app.session.editor.text() == "abc")
-    }),
-    Test("Escape on a confirmation never discards", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(dirtyUntitled("keep me"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.activate(screen, app, ui, "new")
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(app.session.editor.text() == "keep me")
-        Assertions.require(ui.mode == "edit")
-    }),
-    Test("the document is not edited while a dialog has the focus", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.editor.text() == "abc")
+
         frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.text("z"))
-        Assertions.require(app.session.editor.text() == "abc")
-        Application.activate(screen, app, ui, "find")
-        frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.text("z"))
-        Assertions.require(app.session.editor.text() == "abc")
+        Assertions.require(session.editor.text() == "zabc")
     }),
-    Test("focus returns to the document after a dialog closes", () => {
+
+    Test("closing the last document is not Quit", () => {
         screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
+        app: Support.app(Document.empty(null))
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "close")
         frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
+
+        Assertions.require(app.running)
+        Assertions.require(app.session === null)
+        Assertions.require(app.documents.size() == 0)
+        Assertions.require(ui.desktop.windows().size() == 0)
+
+        command(screen, app, ui, "quit")
+        Assertions.require(!app.running)
+    }),
+
+    Test("cleanup diagnostics survive removal of their last document", () => {
+        failure: IOError {}
+        screen: Support.screen(24, 100)
+        session: Document.empty(null)
+        app: Support.app(session)
+        app.shared.cleanups = Array(cleanup(failure))
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close")
         frame(screen, app, ui)
-        Application.dispatch(screen, app, ui, Support.key("escape"))
-        Assertions.require(frame(screen, app, ui) == "editor")
-        Application.dispatch(screen, app, ui, Support.text("z"))
-        Assertions.require(app.session.editor.text() == "zabc")
+        Assertions.require(app.session === null)
+        Assertions.require(app.shared.cleanups[0].error === failure)
+
+        collected: collector()
+        observed: Assertions.signals(IOError, () =>
+            Application.hold(app, () => screen, null,
+                (s) => null, collected.notify))
+
+        Assertions.require(observed === failure)
+        Assertions.require(collected.lines.size() == 1)
+        Assertions.require(screen.closed)
     }),
-    Test("modified and mark states are shown as text, not only color", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        ui: Application.interaction()
+
+    Test("reload changes only its own registered view and keeps order consistent", () => {
+        screen: Support.screen(32, 100)
+        first: opened("a.txt", "a")
+        second: opened("b.txt", "b")
+        io: Support.io(
+            Array(Support.at("a.txt", Support.regular(4))),
+            Array(Support.at("a.txt", utf8("disk"))))
+        app: Support.app(first, io: io, fs: Support.fsToken)
+        Documents.add(app, second)
+        Documents.activate(app, first)
+        ui: Desktop.create(screen, app)
+
+        oldFirst: Desktop.entryFor(ui, first).window
+        oldSecond: Desktop.entryFor(ui, second).window
+
+        command(screen, app, ui, "reload")
         frame(screen, app, ui)
-        Assertions.require(Support.shows(screen, "Mark off"))
-        app.session.editor.replaceSelection("x")
-        Commands.toggleMark(app.session)
-        frame(screen, app, ui)
-        Assertions.require(Support.shows(screen, "[Modified]"))
-        Assertions.require(Support.shows(screen, "MODIFIED"))
-        Assertions.require(Support.shows(screen, "MARK ON"))
+
+        windows: ui.desktop.windows()
+        Assertions.require(windows.size() == 2)
+        Assertions.require(app.documents[0] === second)
+        Assertions.require(app.documents[1] === first)
+        Assertions.require(windows[0] === oldSecond)
+        Assertions.require(windows[1] !== oldFirst)
+        Assertions.require(windows[1].content().editor() === first.editor)
+        Assertions.require(first.editor.text() == "disk")
+        Assertions.require(second.editor.text() == "b")
     }),
-    Test("pending cleanup diagnostics stay visible", () => {
-        screen: Support.screen(24, 80)
-        app: Support.app(opened("a.txt", "abc"))
-        app.session.cleanups = Array(cleanup(IOError {}), cleanup(IOError {}))
-        frame(screen, app, Application.interaction())
-        Assertions.require(Support.shows(screen, "2 publication cleanup failure(s) pending"))
-    }),
-    Test("Unicode and unrepresentable names are shown without changing them", () => {
-        screen: Support.screen(24, 80)
-        name: "\u{754c}\u{e000}.txt"
-        app: Support.app(opened(name, ""))
-        ui: Application.interaction()
-        frame(screen, app, ui)
-        Assertions.require(Support.shows(screen, "\u{754c}?.txt"))
-        Assertions.require(Paths.format(app.session.path) == name)
-        shown: Presentation.visible(screen, "\u{754c}\u{754c}\u{754c}", 5)
-        Assertions.require(shown.text == "\u{754c}\u{754c}")
-        Assertions.require(shown.width == 4)
-        combined: Presentation.visible(screen, "e\u{301}x", 1)
-        Assertions.require(combined.text == "e\u{301}")
-        Assertions.require(Presentation.visible(screen, "", 5).width == 0)
-    }),
-    Test("operational Screen errors propagate", () => {
-        app: Support.app(opened("a.txt", "abc"))
-        failing: Support.screen(24, 80)
-        failing.failPut = true
-        Assertions.signals(Error, () => frame(failing, app, Application.interaction()))
-        measuring: Support.screen(24, 80)
-        measuring.failWidth = true
-        ui: Application.interaction()
-        Assertions.signals(Error, () => frame(measuring, app, ui))
-        Assertions.require(ui.target === null)
-    }),
+
     Test("hold closes the Screen and reports nothing after a clean Quit", () => {
         screen: Support.screen(24, 80)
         app: Support.app(Document.empty(null))
@@ -496,7 +698,7 @@ tests: Array(
         failure: IOError {}
         screen: Support.screen(24, 80)
         app: Support.app(Document.empty(null))
-        app.session.cleanups = Array(cleanup(failure), cleanup(IOError {}))
+        app.shared.cleanups = Array(cleanup(failure), cleanup(IOError {}))
         collected: collector()
         observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, null, (s) => null, collected.notify))
         Assertions.require(observed === failure)
@@ -520,7 +722,7 @@ tests: Array(
         failure: IOError {}
         screen: Support.screen(24, 80)
         app: Support.app(Document.empty(null))
-        app.session.cleanups = Array(cleanup(failure))
+        app.shared.cleanups = Array(cleanup(failure))
         gate: Support.gate()
         collected: collector()
         job: (() => Application.hold(app, () => screen, null, (s) => { Support.pending(gate).value() }, collected.notify)).future()
@@ -555,7 +757,7 @@ tests: Array(
         failure: IOError {}
         screen: Support.screen(24, 80)
         app: Support.app(Document.empty(null))
-        app.session.cleanups = Array(cleanup(IOError {}))
+        app.shared.cleanups = Array(cleanup(IOError {}))
         collected: collector()
         observed: Assertions.signals(IOError, () => Application.hold(app, () => screen, null, (s) => { failure.signal() }, collected.notify))
         Assertions.require(observed === failure)

@@ -148,11 +148,59 @@ tests: Array(
     }),
     Test("succession carries the internal clipboard and pending cleanup only", () => {
         previous: Document.empty(null)
-        previous.clip = "kept"
+        previous.shared.clip = "kept"
         next: Document.succeed(previous, Document.empty(Paths.parse("n.txt")))
-        Assertions.require(next.clip == "kept")
+        Assertions.require(next.shared.clip == "kept")
+        Assertions.require(next.shared === previous.shared)
         Assertions.require(next.editor !== previous.editor)
         Assertions.require(!next.editor.undo())
+    }),
+    Test("TOOL020 shares the clipboard and cleanup state by identity", () => {
+        first: Document.empty(null)
+        second: Document.succeed(first, Document.empty(null))
+        third: Document.succeed(second, Document.empty(null))
+        first.shared.clip = "one"
+        Assertions.require(second.shared.clip == "one")
+        second.shared.clip = "two"
+        Assertions.require(first.shared.clip == "two")
+        Assertions.require(third.shared.clip == "two")
+
+        diagnostic: { error: IOError {} }
+        third.shared.cleanups = Array(diagnostic)
+        Assertions.require(first.shared.cleanups.size() == 1)
+        Assertions.require(second.shared.cleanups[0] === diagnostic)
+
+        independent: Document.empty(null)
+        Assertions.require(independent.shared !== first.shared)
+        Assertions.require(independent.shared.clip === null)
+        Assertions.require(independent.shared.cleanups.size() == 0)
+    }),
+    Test("TOOL020 retains independent document search and editing state", () => {
+        first: Document.empty(null)
+        first.lastQuery = "alpha"
+        first.mark = true
+        first.editor.replaceSelection("first")
+
+        second: Document.succeed(first, Document.empty(null))
+        Assertions.require(second.lastQuery === null)
+        Assertions.require(!second.mark)
+        Assertions.require(second.editor.text() == "")
+        Assertions.require(!second.editor.undo())
+
+        second.lastQuery = "beta"
+        second.editor.replaceSelection("second")
+
+        Assertions.require(first.lastQuery == "alpha")
+        Assertions.require(first.mark)
+        Assertions.require(first.editor.text() == "first")
+        Assertions.require(second.editor.text() == "second")
+        Assertions.require(Document.dirty(first))
+        Assertions.require(Document.dirty(second))
+
+        Assertions.require(first.editor.undo())
+        Assertions.require(!Document.dirty(first))
+        Assertions.require(Document.dirty(second))
+        Assertions.require(second.lastQuery == "beta")
     }),
     Test("admits counts exact octets of the replaced selection and insertion", () => {
         session: Document.fromBytes(Paths.parse("big"), utf8(repeat("a", Document.limit - 1)))

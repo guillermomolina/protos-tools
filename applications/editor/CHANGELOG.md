@@ -2,6 +2,43 @@
 
 All notable changes to the ProtosEdit are recorded here.
 
+## 0.2.0 - 2026-12-15
+
+Multi-document desktop delivery (TOOL020).
+
+### Added
+
+- Independent document sessions with exact path activation, per-document
+  selection, history, search, mark, viewport and publication baseline.
+- Permanent File, Edit, Search, View, Window and Help menus, horizontal and
+  vertical tabs, internal windows, arrangements, maximize/restore, splitter
+  adjustment, scrolling and keyboard or mouse navigation.
+- Explicit `--mouse=drag` (default), `--mouse=buttons` and `--mouse=none`
+  profiles with corresponding public keyboard input modes.
+- Identity-bound Close and Reload confirmation and multi-document Quit:
+  collect decisions before discarding, perform independently approved saves,
+  retain documents on cancellation or failure, never roll back publication.
+- Shared application clipboard and retained publication cleanup diagnostics;
+  empty desktop remains available after the last document closes.
+- Public standard-library desktop composition and extended colors; remove
+  the application-local presentation. No Java, private runtime access or
+  alternate renderer.
+- Multidocument tests, eight new PTY scenarios, expanded observer coverage,
+  updated documentation, desktop tutorial and examples guide.
+
+### Validation and known limitation
+
+- Maintainer-reported focal Native logical tests, 49/49 observer tests,
+  39/41 accumulated PTY scenarios, real KDE Wayland clipboard and visual
+  Konsole acceptance passed in the unaffected scope.
+- Native 0.4.295-SNAPSHOT long single-line 1 MiB fixtures fail PTY scenarios
+  29 and 30 at initial readiness (60-second timeout; forced termination and
+  no termios restoration). A same-size multiline control opened normally.
+- The owner separated functional delivery from upstream PERF081 (#1531 in
+  guillermomolina/protos). Both failed scenarios remain in the full suite
+  with their existing deadline and exact assertions. Final integrated
+  acceptance is not claimed. No change to the public 1 MiB limit.
+
 ## 0.1.0 - 2026-12-13
 
 Initial implementation (TOOL019).
