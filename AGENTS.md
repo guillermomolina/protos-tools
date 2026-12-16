@@ -143,6 +143,26 @@ Diagnostics intended for human inspection must remain within the repository,
 in an appropriate ignored directory (such as `/results/local/`), never in an
 inaccessible external temporary directory.
 
+## Direct-main publication
+
+This repository uses a simple direct-main publication workflow.
+
+- Maintainer development takes place on main.
+- Separate branches and Pull Requests are not required.
+- The human performs Git commits and pushes directly to origin/main.
+- No mandatory Pull Request review, merge queue or prospective
+  Pull Request validation is required.
+- Preserve exhaustive focal validation and final integrated Native
+  validation before version finalization.
+- Do not run tests after the final version and changelog update.
+- Preserve explicit staging, unrelated changes and repository history.
+- Never force-push main.
+- Issues and durable project evidence remain coordinated through
+  guillermomolina/protos and guillermomolina/protos-project-docs.
+
+This publication policy applies only to guillermomolina/protos-tools.
+It does not modify the publication policy of the main Protos repository.
+
 ## Design authority
 
 The owner approves substantive architecture, public behavior, packaging,

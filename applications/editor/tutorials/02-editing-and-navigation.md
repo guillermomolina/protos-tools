@@ -78,6 +78,10 @@ caret movement reveals the caret again. Each document retains its viewport.
 
 ## Prompts
 
-Prompts are single-line Unicode editors with their own history: Enter
-confirms, Escape cancels without changing the document. Typing in a prompt
-or menu never edits the document.
+Find, Replace and Go to line use independent Unicode editor prompts
+with their own history. Enter confirms, Escape cancels without changing
+the document. Open and Save As instead use the public FileChooser with
+its grapheme-aware Name TextBox and Files ListBox.
+
+Typing in a prompt, chooser or menu never edits the background document.
+See [File selection](06-file-chooser.md) for directory navigation.

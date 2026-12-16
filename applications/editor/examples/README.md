@@ -6,3 +6,9 @@ They also provide two independent documents for the
 Copy both into a single authorized working directory before editing; retain
 the original fixtures unchanged. No special application privilege or runtime
 integration is required.
+
+## FileChooser example
+
+`file-chooser.protos` is an ordinary runnable source fixture for the
+[FileChooser tutorial](../tutorials/06-file-chooser.md).
+Use copies in a nested authorized workspace.

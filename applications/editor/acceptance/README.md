@@ -66,7 +66,7 @@ Options:
 A focal run exits 0 only when at least one scenario is selected and every
 selected scenario passes. An empty selection fails clearly. `SKIPPED`
 scenarios do not fail a focal run; selected `NOT RUN` and `FAIL` scenarios
-do. A full run requires all 41 scenarios to pass, including Wayland;
+do. A full run requires all 48 scenarios to pass, including Wayland;
 missing compositor configuration is `NOT RUN`. Failures accumulate and the
 remaining selected scenarios still run.
 
@@ -115,6 +115,13 @@ remaining selected scenarios still run.
 | 39 | Window mouse gestures | exact title movement and grip resize, cancellation and restoration |
 | 40 | Editor scroll and selection | independent viewport, unchanged caret during scroll, exact drag replacement and bytes |
 | 41 | Inactive dirty-tab close | exact confirmation identity, cancel preserves unsaved text, discard removes only target |
+| 42 | FileChooser basic keyboard | Down selection and nested Open without mouse |
+| 43 | FileChooser mouse navigation | ListBox selection, Up and Open |
+| 44 | Unicode Save As | Exact nested name and publication bytes |
+| 45 | Invalid navigation | Retained Location and Name |
+| 46 | Symbolic link | Provider-side rejection |
+| 47 | Resize and cancellation | Retained chooser and hidden-input refusal |
+| 48 | Desktop Home | Keyboard selection without mouse events |
 
 ## Evidence and logs
 
@@ -233,6 +240,38 @@ full integrated `make check-all` has not passed for this release. The exact
 installed product revision was not captured. PERF081 owns remediation and
 retesting of scenarios 29/30. Both scenarios and the original timeout remain
 in the full suite. No skipped or failed scenario is counted as a pass.
+
+## ProtosEdit 0.3.0 final validation (2026-12-16)
+
+Maintainer-reported Native Protos 0.4.297-SNAPSHOT evidence:
+
+- 133/133 focal application tests; final logical test stage passed.
+- 61/61 observer regression tests.
+- 46/48 full Native PTY scenarios, including real Wayland clipboard.
+- All seven new FileChooser scenarios passed.
+- No skipped or unexecuted scenarios.
+- Scenarios 29 and 30 timed out at initial editor readiness.
+- Failure evidence includes unsuccessful termios restoration.
+- Three controlled collision-fixture SHA-256 checks matched.
+- Konsole acceptance completed with follow-up UX limitations.
+
+Full integrated validation did not pass. The owner explicitly approved
+independent functional publication despite the two existing PERF081
+failures. The exception applies only to this delivery.
+
+No scenario, assertion or timeout was removed or relaxed.
+PERF081 remains responsible for the original performance correction
+and successful retest of both scenarios.
+
+The live desktop observer uses actual physical cell attributes,
+including wide-glyph continuation custody and style-only transitions.
+Historical textual replay remains separate.
+
+Final local PTY run:
+`results/local/tool021/final-validation/editor-pty-native-20261216-054007`.
+
+[D303](https://github.com/guillermomolina/protos/issues/1538)
+tracks the remaining reusable UI design work.
 
 ## Optional historical replay
 

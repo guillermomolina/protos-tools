@@ -23,6 +23,7 @@
 Test: import("std:test/test")
 Assertions: import("std:test/assertions")
 Paths: import("std:io/paths")
+Arrays: import("std:collections/array")
 Application: import("self:Application")
 Support: import("./Support.protos")
 Document: Application.Document
@@ -81,14 +82,9 @@ choose: (screen, app, ui, id) => {
 
 answer: (screen, app, ui, text) => {
     modal: ui.modal
-    editor: modal.editor
-    editor.select(0, editor.text().size())
-    editor.replaceSelection(text)
-    Application.execute(screen, app, ui, {
-        kind: "answer"
-        session: modal.session
-        data: modal
-    }.freeze())
+    modal.chooser.parts().name.setText(text)
+    modal.chooser.submit()
+    Application.execute(screen, app, ui, Desktop.take(ui))
 }
 
 tests: Array(
@@ -515,20 +511,375 @@ tests: Array(
 
         command(screen, app, ui, "saveAs", target: first)
         modal: ui.modal
-        modal.editor.replaceSelection("one.txt")
+        modal.chooser.parts().name.setText("one.txt")
+        modal.chooser.submit()
+        pending: Desktop.take(ui)
 
         Commands.closeDocument(app, first, discard: true)
-        Application.execute(screen, app, ui, {
-            kind: "answer"
-            session: first
-            data: modal
-        }.freeze())
+        Application.execute(screen, app, ui, pending)
 
         Assertions.require(ui.modal === null)
         Assertions.require(io.calls.size() == 0)
         Assertions.require(app.session === second)
         Assertions.require(second.path === null)
         Assertions.require(Document.dirty(second))
+    }),
+
+    Test("TOOL021 Open uses the public compound chooser", () => {
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "one")
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) => {
+                Assertions.require(fs === Support.fsToken)
+                Support.resolved(Array(
+                    { name: "folder"; kind: "directory" }.freeze(),
+                    { name: "one.txt"; kind: "regular" }.freeze()))
+            })
+        app: Support.app(session, io: io, fs: Support.fsToken)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "open")
+        chooser: ui.modal.chooser
+        parts: chooser.parts()
+
+        Assertions.require(chooser.role() == "fileChooser")
+        Assertions.require(parts.files.role() == "listBox")
+        Assertions.require(parts.name.role() == "textBox")
+        Assertions.require(parts.accept.role() == "button")
+        Assertions.require(io.directoryCalls.size() == 1)
+        Assertions.require(io.calls.size() == 0)
+
+        chooser.parts().name.setText("one.txt")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.session === session)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("TOOL021 navigation replaces only the current snapshot", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) => {
+                Support.resolved(Array(
+                    { name: "folder"; kind: "directory" }.freeze()))
+            })
+        app: Support.app(session, io: io, fs: Support.fsToken)
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "open")
+
+        modal: ui.modal
+        chooser: modal.chooser
+        parts: chooser.parts()
+        previous: chooser.snapshot()
+
+        chooser.parts().name.setText("folder/")
+        chooser.submit()
+        pending: Desktop.take(ui)
+
+        // The callback itself has performed no enumeration.
+        Assertions.require(io.directoryCalls.size() == 1)
+
+        Application.execute(screen, app, ui, pending)
+
+        Assertions.require(io.directoryCalls.size() == 2)
+        Assertions.require(ui.modal === modal)
+        Assertions.require(chooser.snapshot() !== previous)
+        Assertions.require(chooser.parts() === parts)
+        Assertions.require(Paths.format(
+            chooser.snapshot().directory) == "folder")
+
+        // Replaying the stale intent cannot enumerate again.
+        Application.execute(screen, app, ui, pending)
+        Assertions.require(io.directoryCalls.size() == 2)
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("TOOL021 failed navigation preserves snapshot and raw Name", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) => {
+                result: null
+                if(Paths.format(path) == "unavailable") {
+                    result = Support.failed(IOError {})
+                } else {
+                    result = Support.resolved(Array())
+                }
+                result
+            })
+        app: Support.app(session, io: io, fs: Support.fsToken)
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "open")
+
+        chooser: ui.modal.chooser
+        snapshot: chooser.snapshot()
+        chooser.parts().name.setText("unavailable/")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+
+        Assertions.require(chooser.snapshot() === snapshot)
+        Assertions.require(chooser.parts().name.text() ==
+            "unavailable/")
+        Assertions.require(chooser.message() !== null)
+        Assertions.require(io.directoryCalls.size() == 2)
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("TOOL021 initial unavailable directory admits an exact typed Path", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) =>
+                Support.failed(IOError {}))
+
+        app: Support.app(session,
+            io: io, fs: Support.fsToken)
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "open")
+
+        chooser: ui.modal.chooser
+        Assertions.require(chooser.snapshot().entries === null)
+        Assertions.require(chooser.message() !== null)
+        Assertions.require(io.directoryCalls.size() == 1)
+        Assertions.require(io.calls.size() == 0)
+
+        chooser.parts().name.setText(" a.txt ")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.documents.size() == 2)
+        Assertions.require(Paths.format(app.session.path) == " a.txt ")
+        Assertions.require(app.session.original === null)
+        Assertions.require(io.calls.size() == 1)
+        Assertions.require(io.calls[0] == "metadata")
+    }),
+
+    Test("TOOL021 oversized directory is rejected without partial observation", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+
+        entries: Array()
+        index: 0
+
+        while(index < 4097) {
+            entries = Arrays.append(
+                entries, {
+                    name: "file-" + Document.decimal(index)
+                    kind: "regular"
+                }.freeze())
+            index = index + 1
+        }
+
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) =>
+                Support.resolved(entries))
+
+        app: Support.app(session,
+            io: io, fs: Support.fsToken)
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "open")
+
+        chooser: ui.modal.chooser
+
+        Assertions.require(chooser.snapshot().entries === null)
+        Assertions.require(chooser.message() ==
+            "Directory exceeds the chooser retention limit")
+        Assertions.require(io.calls.size() == 0)
+        Assertions.require(io.directoryCalls.size() == 1)
+    }),
+
+    Test("TOOL021 raw UTF-8 name budget rejects the whole observation", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+
+        name: "\u{754c}"
+        index: 0
+        while(index < 19) {
+            name = name + name
+            index = index + 1
+        }
+
+        Assertions.require(
+            Encoding.UTF8.encode(name).size() > 1048576)
+
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) =>
+                Support.resolved(Array(
+                    { name: name; kind: "regular" }.freeze())))
+
+        app: Support.app(session,
+            io: io, fs: Support.fsToken)
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "open")
+
+        chooser: ui.modal.chooser
+
+        Assertions.require(chooser.snapshot().entries === null)
+        Assertions.require(chooser.message() ==
+            "Directory exceeds the chooser retention limit")
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("TOOL021 stale acceptance cannot open a different directory target", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) =>
+                Support.resolved(Array()))
+
+        app: Support.app(session,
+            io: io, fs: Support.fsToken)
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "open")
+
+        chooser: ui.modal.chooser
+        chooser.parts().name.setText("old.txt")
+        chooser.submit()
+        stale: Desktop.take(ui)
+
+        chooser.parts().name.setText("folder/")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+
+        Assertions.require(Paths.format(
+            chooser.snapshot().directory) == "folder")
+
+        Application.execute(screen, app, ui, stale)
+
+        Assertions.require(io.calls.size() == 0)
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(app.session === session)
+        Assertions.require(ui.modal.chooser === chooser)
+    }),
+
+    Test("TOOL021 revoked application authority prevents pending Save As", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("dirty")
+
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => {
+                Error().signal()
+            })
+
+        app: Support.app(session, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "saveAs")
+
+        chooser: ui.modal.chooser
+        chooser.parts().name.setText("new.txt")
+        chooser.submit()
+        pending: Desktop.take(ui)
+
+        app.entropy = null
+
+        Application.execute(screen, app, ui, pending)
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("TOOL021 Quit Save As cannot publish text changed after approval", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => {
+                Error().signal()
+            })
+
+        app: Support.app(session, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+
+        Assertions.require(ui.quit !== null)
+        Assertions.require(ui.modal.action == "saveAs")
+
+        session.editor.replaceSelection("changed")
+
+        answer(screen, app, ui, "new.txt")
+
+        Assertions.require(ui.quit === null)
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.running)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(io.calls.size() == 0)
+    }),
+
+    Test("TOOL021 hidden chooser preserves modal and blocks background input", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("dirty")
+
+        io: Support.io(Array(), Array(),
+            publish: (f, p, e, x, b, m) => {
+                Error().signal()
+            })
+
+        app: Support.app(session, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+
+        ui: Desktop.create(screen, app)
+        command(screen, app, ui, "saveAs")
+
+        modal: ui.modal
+        chooser: modal.chooser
+        snapshot: chooser.snapshot()
+
+        chooser.parts().name.setText("new.txt")
+        frame(screen, app, ui)
+
+        screen.rows = 1
+        screen.columns = 3
+
+        Application.dispatch(screen, app, ui,
+            Support.resize(1, 3))
+
+        for(key in Array("enter", "f2", "f6")) {
+            frame(screen, app, ui)
+            Application.dispatch(screen, app, ui,
+                Support.key(key))
+        }
+
+        Assertions.require(ui.modal === modal)
+        Assertions.require(chooser.snapshot() === snapshot)
+        Assertions.require(chooser.parts().name.text() == "new.txt")
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(io.calls.size() == 0)
+
+        screen.rows = 32
+        screen.columns = 100
+
+        Application.dispatch(screen, app, ui,
+            Support.resize(32, 100))
+
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui,
+            Support.key("escape"))
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(io.calls.size() == 0)
     }),
 
     Test("hidden confirmation cannot Save, switch or discard background", () => {

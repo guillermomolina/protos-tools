@@ -41,8 +41,14 @@ tabs, final newline or its absence) is unchanged.
 
 ## Save As
 
-File / **Save As...**, replace the proposed name with `copy.txt`, Enter.
+File / **Save As...** opens the FileChooser with Name initially focused.
+Replace the proposed name with `copy.txt` and press Enter.
 The document is now associated with `copy.txt`; `notes.txt` is unchanged.
+
+To save in an existing subdirectory, enter its relative name followed
+by `/` and press Enter. Location changes to that directory, the listing
+is refreshed and Name is focused again. Enter the new filename and
+submit it. Up returns to the parent without publishing a file.
 
 Save As never replaces an existing entry. Try Save As onto `notes.txt`:
 `Not saved: notes.txt exists (observed after the attempt)`, and the document
@@ -85,7 +91,7 @@ no automatic rollback or retry occurs.
 
 ## Negative cases
 
-- Without `--allow-entropy`: Save and Save As are disabled (`!`).
+- Without `--allow-entropy`: Save and Save As are disabled and cannot activate.
 - With `--filesystem-mode=portable`, or reinforced without the assurance:
   Save reports `Not saved: input/output failure`; the file and directory
   are unchanged.

@@ -2,9 +2,9 @@
 
 A standalone terminal text and source editor written entirely in Protos.
 
-> **Status:** Version 0.2.0 — multi-document terminal desktop.
+> **Status:** ProtosEdit 0.3.0 — reusable terminal widgets and file selection.
 
-> **Known runtime limitation:** On the Native 0.4.295-SNAPSHOT build used for acceptance, the first desktop draw of a single-line 1 MiB document can exceed the 60-second PTY deadline and require forced termination, which cannot restore the terminal. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction independently. Focal PTY acceptance: 39/41; full integrated acceptance is not claimed.
+> **Known runtime limitation:** Native 0.4.297-SNAPSHOT still fails initial desktop readiness for the single-line 1 MiB fixtures in PTY scenarios 29 and 30. A timeout can require termination without terminal restoration. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction. Full Native PTY acceptance: 46/48, with no skipped scenarios. The owner approved independent functional publication; `make check-all` did not pass.
 
 ## What it is
 
@@ -27,7 +27,7 @@ directory, using documented public contracts:
 | --- | --- |
 | `std:ui/editor` | Editor, EditorView, grapheme selection, history and bounds |
 | `std:ui/terminal` (`desktopOn`) | Desktop composition, focus, layout, scrolling and input |
-| `std:ui` | Window, MenuBar, Menu, MenuItem and modal widgets |
+| `std:ui` | Window, MenuBar, Menu, MenuItem, Separator, FileChooser, ListBox, TextBox and modal widgets |
 | `std:terminal/screen` | The single owned terminal Screen |
 | `std:text/graphemes` | Grapheme boundaries for search and captions |
 | `std:io/files`, `std:io/paths` | Metadata, bounded reads, safe publication |
@@ -47,11 +47,16 @@ public terminal desktop, EditorView, input and extended color contracts
 [I213](https://github.com/guillermomolina/protos/issues/1513),
 [I214](https://github.com/guillermomolina/protos/issues/1523)) and the
 existing safe publication and cooperative interruption contracts.
-Focal acceptance used Protos Native 0.4.295-SNAPSHOT. The exact installed
-product revision was not captured in the reported version output; the version
-string alone is not a verified compatible revision. PERF081 tracks the known
-long-line performance limitation and the remaining acceptance independently.
-The manifest language level is not a runtime capability certificate.
+The reusable widgets and updated modern appearance require
+[I215](https://github.com/guillermomolina/protos/issues/1533).
+Current widget development and focal acceptance use Protos Native
+0.4.297-SNAPSHOT. I215 was integrated at product revision
+`cea1864f6fe074290f05809a879826ac1cd8c483`.
+
+The preceding 0.2.0 release used Native 0.4.295-SNAPSHOT. Its exact
+installed product revision was not captured. PERF081 tracks the known
+long-line performance limitation independently. Neither a version string
+nor the manifest language level is a runtime capability certificate.
 
 The initial 0.1.0 release's historical compatibility and validation identities
 are recorded below; they do not establish desktop compatibility.
@@ -165,7 +170,10 @@ Main --help
 Press **Escape** (or **F10** when available) to open the permanent menu. Use
 arrows, Enter, Escape/Left to return to the parent or dismiss, or the available
 ASCII menu mnemonics. With mouse input, click headings and entries. Disabled
-entries carry a `!` marker and do not activate. The menu remains usable when
+entries use the modern disabled rendition and do not activate.
+Selected headings and entries use distinct complete styles. Available
+mnemonics are accentuated. Noninteractive horizontal separators group
+related commands and are skipped during navigation. The menu remains usable when
 it must collapse to a single Menu entry.
 
 | Menu | Commands |
@@ -189,7 +197,7 @@ View switches tabs between horizontal and vertical orientation. Drag the
 vertical separator with the left button, or use Resize sidebar and Left/Right
 (or Home/End). Release or Enter confirms; Escape cancels. Window switches to
 internal windows; tile or cascade arrangements preserve membership. Drag a
-window's title or bottom-right corner to move or resize it; keyboard Move with
+window's title to move it, or its visible bottom-right resize grip to resize it; keyboard Move with
 arrows and Resize with arrows provide equivalent adjustment. Enter confirms,
 Escape cancels. Maximize and Restore preserve the underlying arrangement.
 
@@ -203,11 +211,60 @@ mode, press and drag to select text; the explicit mark also extends selection
 with navigation. Tab and window overflow and small-terminal layouts adapt
 without discarding documents or layout preferences.
 
+## File selection and directory navigation
+
+File / Open... and File / Save As... use the public compound FileChooser.
+It contains the current Location, an Up button, a Files ListBox, a
+single-line Unicode Name TextBox, a diagnostic area and ordinary action
+and Cancel buttons.
+
+Location is relative to the explicitly authorized Filesystem root.
+The displayed `/` denotes that root, not unrestricted access to the
+host filesystem.
+
+- Type an exact relative filename in Name and press Enter to submit it.
+- Type a relative directory name followed by one `/` and press Enter
+  to navigate into that directory.
+- Select an eligible directory or regular file in Files to copy its
+  exact name into Name. Directories include the trailing navigation marker.
+- Activate an eligible list entry with Enter, or use the action button.
+- Up navigates to the parent directory and is disabled at the root.
+- Escape, Cancel and the visible title close control cancel the chooser.
+
+Name receives initial focus. Tab traverses the eligible controls.
+Arrow keys navigate the focused list; Home and End are available with
+desktop keys. Directory navigation restores focus to Name.
+
+The application obtains directory observations through its explicitly
+granted Filesystem. Listings are bounded to 4096 entries and 1 MiB of
+aggregate UTF-8 entry names. Unavailable or oversized observations
+are not silently truncated. A failed navigation retains the previous
+admitted location and listing and reports a diagnostic.
+
+Symbolic links, other unsupported entry kinds and nonportable names
+cannot be activated through the list. The listing is not authority:
+the application checks the actual requested path independently before
+opening or publishing.
+
+Absolute paths, empty path components, `.` and `..`, backslash,
+colon and NUL are rejected. Names are never trimmed, normalized,
+shell-expanded or interpreted as escaped captions. A single trailing
+slash is a navigation marker, not a filename component.
+
+Open of an already open exact path activates its existing document.
+A missing file may create a named in-memory document; it does not
+publish anything until Save. Save As initially proposes the document's
+current relative path, or an empty Name for an untitled document.
+Publication remains exclusive: an existing destination is never replaced.
+
+See the [FileChooser tutorial](tutorials/06-file-chooser.md) for a
+complete keyboard and mouse walkthrough.
+
 ## Unsaved changes and modal input
 
 A dirty Close or Reload asks **Save / Discard / Cancel** when saving is
 available; otherwise only **Cancel / Discard**. Escape cancels. Save of an
-untitled document asks for a filename. Prompts bind the exact target document;
+untitled document opens the Save As chooser. Prompts bind the exact target document;
 Enter confirms a fitting prompt and Escape cancels. An unfit overlay remains
 exclusive: background keys and pointer input do not activate other documents.
 Resize to recover the same prompt; cancellation is available only through the
@@ -220,8 +277,8 @@ publications remain and the documents stay open. Only after successful
 completion of the choices does Quit leave the application. Ctrl+C is separate
 cooperative interruption, never Quit or implicit Save.
 
-The active caption has an active marker; dirty captions have an additional
-`* ` prefix. The footer describes the active document (`Clean`, `New`, `Saved`
+The active caption has a distinct modern rendition; the
+`* ` prefix identifies only a dirty document. The footer describes the active document (`Clean`, `New`, `Saved`
 or `MODIFIED`), mark and latest operation. Dirty means exact text inequality
 with the saved text, so Undo back to the baseline clears the dirty marker.
 Each editor also shows its line and column when they fit.

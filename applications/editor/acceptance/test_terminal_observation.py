@@ -27,6 +27,8 @@ from editor_pty import (
     confirmation_region as desktop_confirmation_region,
     button_labels as desktop_button_labels,
     prompt_region as desktop_prompt_region,
+    observe_frame,
+    selected_heading,
 )
 from replay_terminal_evidence import (
     LABELS, confirmation_region, editing, menu_region,
@@ -53,6 +55,79 @@ class ObservationTests(unittest.TestCase):
         self.feed(b"\x1b[1;1H ProtosEdit  a.txt\x1b[K"
                   b"\x1b[7;1HSaved a.txt\x1b[K"
                   b"\x1b[8;1HEsc Commands | Saved | Mark off\x1b[K")
+
+    def test_styled_indexed_colors_and_reverse(self):
+        self.feed(
+            b"\x1b[38;5;123;48;5;45;7mX"
+            b"\x1b[0mY"
+        )
+
+        first, second = self.observation.styled_snapshot()[0][:2]
+
+        self.assertEqual(first.text, "X")
+        self.assertEqual(first.width, 1)
+        self.assertEqual(first.foreground, ("indexed", 123))
+        self.assertEqual(first.background, ("indexed", 45))
+        self.assertTrue(first.reverse)
+
+        self.assertEqual(second.text, "Y")
+        self.assertEqual(second.foreground, ("default",))
+        self.assertEqual(second.background, ("default",))
+        self.assertFalse(second.reverse)
+
+    def test_styled_rgb_colors(self):
+        self.feed(
+            b"\x1b[38;2;12;34;56;48;2;78;90;123mX"
+        )
+
+        cell = self.observation.styled_snapshot()[0][0]
+
+        self.assertEqual(cell.foreground, ("rgb", 12, 34, 56))
+        self.assertEqual(cell.background, ("rgb", 78, 90, 123))
+        self.assertFalse(cell.reverse)
+
+    def test_styled_wide_and_combining_coordinates(self):
+        self.feed("界e\u0301Z".encode("utf-8"))
+
+        cells = self.observation.styled_snapshot()[0]
+
+        self.assertEqual(cells[0].text, "界")
+        self.assertEqual(cells[0].width, 2)
+        self.assertTrue(cells[1].continuation)
+        self.assertEqual(cells[1].width, 0)
+        self.assertEqual(cells[2].text, "e\u0301")
+        self.assertEqual(cells[3].text, "Z")
+
+    def test_style_only_transition_preserves_previous_snapshot(self):
+        self.feed(b"\x1b[44mSave")
+        before_text = self.observation.snapshot()
+        boundary = self.observation.styled_boundary()
+
+        predicate = lambda rows: (
+            rows[0][0].background == ("indexed", 6)
+        )
+
+        self.assertFalse(
+            self.observation.styled_transitioned(boundary, predicate)
+        )
+
+        self.feed(b"\r\x1b[46mSave")
+
+        self.assertEqual(
+            self.observation.snapshot(), before_text
+        )
+        self.assertEqual(
+            boundary[1][0][0].background, ("indexed", 4)
+        )
+        self.assertTrue(
+            self.observation.styled_transitioned(boundary, predicate)
+        )
+
+    def test_styled_snapshot_requires_live_observer(self):
+        self.observation.close()
+
+        with self.assertRaises(ValueError):
+            self.observation.styled_snapshot()
 
     def test_delete_character_save(self):
         self.feed(b"Opened a.txt\rSav\x1b[1P")
@@ -369,180 +444,544 @@ class LibvtermTests(unittest.TestCase):
 
 
 class DesktopObservationTests(unittest.TestCase):
-    def screen(self, *body, status="Saved | Mark off | Saved a.txt",
-               heading=" File  Edit  Search  View  Window  Help "):
-        observer = TerminalObservation(12, 100)
+
+    def screen(
+            self,
+            active="a.txt",
+            dirty=False,
+            status="Saved | Mark off | Saved a.txt"):
+
+        observer = TerminalObservation(32, 100)
         self.addCleanup(observer.close)
 
-        rows = [heading] + list(body)
+        self.paint(
+            observer, 1, 1,
+            " File  Edit  Search  View  Window  Help ",
+            235, 254,
+        )
 
-        for index, row in enumerate(rows, 1):
-            observer.feed(
-                ("\x1b[%d;1H" % index + row).encode("utf-8")
+        if active is not None:
+            name = active
+
+            if dirty:
+                name = "* " + name
+
+            self.paint(
+                observer, 2, 1,
+                " " + name + " ×|",
+                254, 240,
             )
 
-        observer.feed(
-            ("\x1b[12;1H" + status).encode("utf-8")
+        self.paint(
+            observer, 32, 1,
+            status, 254, 238,
         )
 
         return observer
 
+    def paint(self, observer, row, column, value, fg, bg):
+        observer.feed((
+            "\x1b[%d;%dH\x1b[38;5;%d;48;5;%dm"
+            % (row, column, fg, bg)
+            + value
+            + "\x1b[0m"
+        ).encode("utf-8"))
+
+    def frame(self, observer):
+        return observe_frame(observer)
+
+    def menu(self, observer, label, available=True):
+        self.paint(observer, 1, 1, " File ", 231, 24)
+
+        self.paint(
+            observer, 2, 1,
+            "┌───────────────┐", 235, 254,
+        )
+
+        face = (" " + label).ljust(15)
+
+        self.paint(
+            observer, 3, 1,
+            "│" + " " * 15 + "│", 235, 254,
+        )
+
+        self.paint(
+            observer, 3, 2, face,
+            231 if available else 152, 24,
+        )
+
+        self.paint(
+            observer, 4, 1,
+            "└───────────────┘", 235, 254,
+        )
+
+    def overlay(
+            self, observer, title,
+            body, buttons=()):
+
+        left = 21
+        width = 56
+
+        def border(row, a, middle, b):
+            self.paint(
+                observer, row, left,
+                a + middle + b, 111, 236,
+            )
+
+        border(
+            7, "┌", " " * width, "┐"
+        )
+
+        self.paint(
+            observer, 7, left + 1,
+            (" " + title).ljust(width - 2) + "× ",
+            254, 240,
+        )
+
+        for index, value in enumerate(body, 8):
+            border(
+                index, "│",
+                value.ljust(width),
+                "│",
+            )
+
+        bottom = 8 + len(body)
+
+        if buttons:
+            border(
+                bottom, "│",
+                " " * width, "│",
+            )
+
+            column = left + 2
+
+            for index, label in enumerate(buttons):
+                face = "   " + label + "   "
+
+                self.paint(
+                    observer, bottom, column, face,
+                    231 if index == 0 else 235,
+                    24 if index == 0 else 152,
+                )
+
+                column += len(face) + 1
+
+            bottom += 1
+
+        border(
+            bottom, "└",
+            "─" * width, "┘",
+        )
+
     def test_desktop_save_requires_exact_clean_active_tab(self):
-        clean = self.screen("*a.txt x| b.txt x|")
+        clean = self.screen()
+
         self.assertTrue(
-            desktop_saved_state(clean.snapshot(), "a.txt")
+            desktop_saved_state(self.frame(clean), "a.txt")
         )
 
-        dirty = self.screen("** a.txt x| b.txt x|")
+        dirty = self.screen(dirty=True)
+
         self.assertFalse(
-            desktop_saved_state(dirty.snapshot(), "a.txt")
+            desktop_saved_state(self.frame(dirty), "a.txt")
         )
 
-        inactive = self.screen(" a.txt x|*b.txt x|")
+        inactive = self.screen(active="b.txt")
+
+        self.paint(
+            inactive, 2, 10,
+            " a.txt ×|", 109, 234,
+        )
+
         self.assertFalse(
-            desktop_saved_state(inactive.snapshot(), "a.txt")
+            desktop_saved_state(
+                self.frame(inactive), "a.txt"
+            )
         )
 
     def test_desktop_saved_status_does_not_match_another_path(self):
         observer = self.screen(
-            "*a.txt x|",
-            status="Saved | Mark off | Saved b.txt",
+            status="Saved | Mark off | Saved b.txt"
         )
 
         self.assertFalse(
-            desktop_saved_state(observer.snapshot(), "a.txt")
+            desktop_saved_state(
+                self.frame(observer), "a.txt"
+            )
         )
 
     def test_desktop_selected_save_with_function_key(self):
-        observer = self.screen(
-            "|> Save       F2|",
-            heading="[File] Edit  Search  View  Window  Help",
-        )
+        observer = self.screen()
 
-        rows = observer.snapshot()
+        self.menu(observer, "Save       F2")
+
+        rows = self.frame(observer)
 
         self.assertTrue(
             desktop_selected_entry(rows, "Save", True)
         )
+
         self.assertFalse(
             desktop_selected_entry(rows, "Save", False)
         )
+
         self.assertFalse(desktop_editing(rows))
 
     def test_desktop_disabled_menu_item_marker(self):
-        observer = self.screen(
-            "|>!Save       F2|",
-            heading="[File] Edit  Search  View  Window  Help",
+        observer = self.screen()
+
+        self.menu(
+            observer, "Save       F2", available=False
         )
 
-        rows = observer.snapshot()
+        rows = self.frame(observer)
 
         self.assertTrue(
             desktop_selected_entry(rows, "Save", False)
         )
+
         self.assertFalse(
             desktop_selected_entry(rows, "Save", True)
         )
 
-    def test_desktop_save_as_is_not_save(self):
-        observer = self.screen(
-            "|> Save As...   |",
-            heading="[File] Edit  Search  View  Window  Help",
+    def test_disabled_save_with_textual_mnemonic(self):
+        observer = self.screen()
+
+        self.menu(
+            observer,
+            "Save (s) F2",
+            available=False,
         )
 
-        rows = observer.snapshot()
+        rows = self.frame(observer)
 
         self.assertTrue(
-            desktop_selected_entry(rows, "Save As...", True)
+            desktop_selected_entry(rows, "Save", False)
         )
+
+        self.assertTrue(
+            desktop_selected_entry(rows, "Save")
+        )
+
+        self.assertFalse(
+            desktop_selected_entry(rows, "Save", True)
+        )
+
+        self.assertFalse(
+            desktop_selected_entry(rows, "Save As...")
+        )
+
+    def test_wrong_textual_mnemonic_is_not_save(self):
+        observer = self.screen()
+
+        self.menu(
+            observer,
+            "Save (q) F2",
+            available=False,
+        )
+
+        self.assertFalse(
+            desktop_selected_entry(
+                self.frame(observer), "Save"
+            )
+        )
+
+    def test_desktop_save_as_is_not_save(self):
+        observer = self.screen()
+
+        self.menu(observer, "Save As...")
+
+        rows = self.frame(observer)
+
+        self.assertTrue(
+            desktop_selected_entry(
+                rows, "Save As...", True
+            )
+        )
+
         self.assertFalse(
             desktop_selected_entry(rows, "Save")
         )
 
     def test_desktop_document_text_does_not_become_a_menu(self):
-        observer = self.screen(
-            "*a.txt x|",
-            "|> Save       F2|",
+        observer = self.screen()
+
+        self.paint(
+            observer, 3, 1,
+            "│ Save       F2 │",
+            231, 24,
         )
+
+        rows = self.frame(observer)
 
         self.assertFalse(
-            desktop_selected_entry(observer.snapshot(), "Save")
+            desktop_selected_entry(rows, "Save")
         )
-        self.assertTrue(desktop_editing(observer.snapshot()))
+
+        self.assertTrue(desktop_editing(rows))
 
     def test_desktop_prompt_excludes_saved_state(self):
-        observer = self.screen(
-            "*a.txt x|",
-            "",
-            "| Save As |",
-            "| Enter confirms; Escape cancels |",
-            "| b.txt |",
+        observer = self.screen()
+
+        self.overlay(
+            observer, "Save As",
+            [
+                "Location: /",
+                "Files",
+                "Name  b.txt",
+            ],
+            ["Save As", "Cancel"],
         )
 
-        rows = observer.snapshot()
+        rows = self.frame(observer)
 
         self.assertTrue(desktop_prompt_region(rows))
         self.assertFalse(desktop_editing(rows))
-        self.assertFalse(desktop_saved_state(rows, "a.txt"))
+
+        self.assertFalse(
+            desktop_saved_state(rows, "a.txt")
+        )
 
     def test_desktop_confirmation_exact_button_order(self):
         observer = self.screen(
-            "** a.txt x|",
-            "",
-            "| Unsaved changes |",
-            "| * a.txt |",
-            "| Save changes before continuing? |",
-            "| > Save <  [ Discard ]  [ Cancel ] |",
+            dirty=True,
             status="MODIFIED | Mark off | Opened a.txt",
         )
 
-        rows = observer.snapshot()
+        self.overlay(
+            observer,
+            "Unsaved changes",
+            ["* a.txt", "Save changes before continuing?"],
+            ["Save", "Discard", "Cancel"],
+        )
+
+        rows = self.frame(observer)
         region = desktop_confirmation_region(rows)
 
         self.assertTrue(region)
+
         self.assertEqual(
             desktop_button_labels(region),
             ["Save", "Discard", "Cancel"],
         )
+
         self.assertFalse(desktop_editing(rows))
 
     def test_desktop_confirmation_without_save(self):
         observer = self.screen(
-            "** a.txt x|",
-            "",
-            "| Unsaved changes |",
-            "| * a.txt |",
-            "| Save changes before continuing? |",
-            "| > Cancel <  [ Discard ] |",
+            dirty=True,
             status="MODIFIED | Mark off | Opened a.txt",
+        )
+
+        self.overlay(
+            observer,
+            "Unsaved changes",
+            ["* a.txt", "Save changes before continuing?"],
+            ["Cancel", "Discard"],
         )
 
         self.assertEqual(
             desktop_button_labels(
-                desktop_confirmation_region(observer.snapshot())
+                desktop_confirmation_region(
+                    self.frame(observer)
+                )
             ),
             ["Cancel", "Discard"],
         )
 
     def test_desktop_empty_membership_is_live(self):
-        observer = self.screen("", status="No documents")
+        observer = self.screen(
+            active=None,
+            status="No documents",
+        )
 
-        self.assertTrue(desktop_editing(observer.snapshot()))
+        rows = self.frame(observer)
+
+        self.assertTrue(desktop_editing(rows))
+
         self.assertFalse(
-            desktop_active_tab(observer.snapshot(), "a.txt")
+            desktop_active_tab(rows, "a.txt")
         )
 
     def test_desktop_stale_saved_status_is_not_a_transition(self):
-        observer = self.screen("*a.txt x|")
-        boundary = observer.boundary()
+        observer = self.screen()
+        previous = self.frame(observer)
 
-        observer.feed(b"\x1b[4;1Hunrelated")
+        self.paint(
+            observer, 4, 1,
+            "unrelated", 254, 236,
+        )
+
+        current = self.frame(observer)
+
+        predicate = lambda rows: desktop_saved_state(
+            rows, "a.txt"
+        )
+
+        self.assertTrue(predicate(previous))
+        self.assertTrue(predicate(current))
 
         self.assertFalse(
-            observer.transitioned(
-                boundary,
-                lambda rows: desktop_saved_state(rows, "a.txt"),
-            )
+            not predicate(previous) and predicate(current)
+        )
+
+    def test_modern_heading_selection_is_not_textual(self):
+        observer = self.screen()
+        before = self.frame(observer)
+
+        self.assertFalse(
+            selected_heading(before, "File")
+        )
+
+        self.paint(
+            observer, 1, 1,
+            " File ", 231, 24,
+        )
+
+        after = self.frame(observer)
+
+        self.assertEqual(tuple(before), tuple(after))
+
+        self.assertTrue(
+            selected_heading(after, "File")
+        )
+
+        self.assertFalse(
+            selected_heading(after, "Edit")
+        )
+
+        self.assertFalse(desktop_editing(after))
+
+    def test_modern_selected_entry_requires_actual_rendition(self):
+        observer = self.screen()
+
+        self.menu(observer, "Save")
+        selected = self.frame(observer)
+
+        self.paint(
+            observer, 3, 2,
+            " Save".ljust(15),
+            235, 254,
+        )
+
+        normal = self.frame(observer)
+
+        self.assertEqual(
+            tuple(selected), tuple(normal)
+        )
+
+        self.assertTrue(
+            desktop_selected_entry(selected, "Save")
+        )
+
+        self.assertFalse(
+            desktop_selected_entry(normal, "Save")
+        )
+
+    def test_modern_unicode_active_tab_owns_wide_cells(self):
+        from dataclasses import replace
+        from editor_pty import ObservedFrame
+
+        name = "examples/café界.txt"
+
+        observer = self.screen(
+            active=name,
+            status="Saved | Mark off | Saved " + name,
+        )
+
+        original = self.frame(observer)
+
+        self.assertTrue(
+            desktop_saved_state(original, name)
+        )
+
+        cells = list(original.cells)
+        line = list(cells[1])
+
+        continuation = [
+            index
+            for index, cell in enumerate(line)
+            if cell.continuation
+        ]
+
+        self.assertEqual(len(continuation), 1)
+
+        index = continuation[0]
+
+        self.assertEqual(line[index - 1].text, "界")
+        self.assertEqual(line[index - 1].width, 2)
+
+        # The continuation is not an independent glyph.
+        line[index] = replace(
+            line[index],
+            foreground=("default",),
+            background=("default",),
+        )
+
+        cells[1] = tuple(line)
+
+        frame = ObservedFrame(
+            tuple(original), tuple(cells)
+        )
+
+        self.assertTrue(
+            desktop_saved_state(frame, name)
+        )
+
+        # A wrong rendition on the actual glyph owner
+        # must still invalidate the active-tab assertion.
+        line[index - 1] = replace(
+            line[index - 1],
+            background=("indexed", 234),
+        )
+
+        cells[1] = tuple(line)
+
+        wrong = ObservedFrame(
+            tuple(original), tuple(cells)
+        )
+
+        self.assertFalse(
+            desktop_saved_state(wrong, name)
+        )
+
+    def test_pty_scenario_identifiers_are_unique(self):
+        from editor_pty import scenarios
+
+        names = [
+            name for name, _ in scenarios(None)
+        ]
+
+        self.assertEqual(len(names), len(set(names)))
+
+        self.assertEqual(
+            len([
+                name for name in names
+                if "-chooser-" in name
+            ]),
+            7,
+        )
+
+        self.assertIn("42-chooser-keyboard", names)
+        self.assertIn("48-chooser-desktop-home", names)
+
+    def test_modern_dirty_caption_does_not_imply_activation(self):
+        observer = self.screen(active="b.txt")
+
+        self.paint(
+            observer, 2, 10,
+            " * a.txt ×|",
+            109, 234,
+        )
+
+        rows = self.frame(observer)
+
+        self.assertTrue(
+            desktop_active_tab(rows, "b.txt")
+        )
+
+        self.assertFalse(
+            desktop_active_tab(rows, "* a.txt")
         )
 
 

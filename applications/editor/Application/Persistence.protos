@@ -20,7 +20,7 @@
 //! only composes them, keeps custody of the receipt and decides what the
 //! application state becomes from what was actually observed.
 //!
-//! `io` is the record of the three public operations used here. `files` is
+//! `io` is the record of the public operations used here. `files` is
 //! the real one; tests substitute controlled results of the same operations.
 
 Files: import("std:io/files")
@@ -31,6 +31,7 @@ Document: import("./Document.protos")
 /// The public Filesystem operations used by the Editor.
 files: {
     metadata: (fs, path) => Files.metadata(fs, path)
+    listDirectory: (fs, path) => fs.entries(path)
     read: (fs, path, maxBytes) => Files.readBoundedBytes(fs, path, maxBytes)
     publish: (fs, path, entropy, expectedBytes, newBytes, maxBytes) => {
         Files.publishBytes(fs, path, entropy, expectedBytes, newBytes, maxBytes)
@@ -73,6 +74,45 @@ attempt: (body) => {
         null
     })
     outcome
+}
+
+/// Observes one complete directory through the supplied authority.
+/// The retention budget is not a provider enumeration limit.
+observeDirectory: (io, fs, directory) => {
+    entries: null
+    message: null
+
+    IOError.handle(() => {
+        entries = io.listDirectory(fs, directory).value()
+        null
+    }, (error) => {
+        if(is(error, Cancelled)) { error.signal() }
+        message = "Directory observation unavailable: " + describe(error)
+        null
+    })
+
+    if(entries !== null) {
+        fits: entries.size() <= 4096
+        bytes: 0
+        index: 0
+
+        while(fits && (index < entries.size())) {
+            bytes = bytes + Encoding.UTF8.encode(
+                entries[index].name).size()
+            fits = bytes <= 1048576
+            index = index + 1
+        }
+
+        if(!fits) {
+            entries = null
+            message = "Directory exceeds the chooser retention limit"
+        }
+    }
+
+    {
+        entries: entries
+        message: message
+    }.freeze()
 }
 
 /// The display text of a Path.

@@ -40,7 +40,7 @@ is replaced. Close an unmodified document with File / Close; closing the last
 document leaves the menu active.
 
 To leave, press Escape, choose File / Quit and press Enter. Without Filesystem
-and Entropy, Save is disabled (`!`) and dirty confirmation offers Cancel
+and Entropy, Save is disabled and dirty confirmation offers Cancel
 (focused first) and Discard. Press Tab and Enter to discard each chosen dirty
 document, or Escape to cancel Quit without discarding any document.
 

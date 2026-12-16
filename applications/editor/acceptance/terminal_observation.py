@@ -18,6 +18,7 @@
 import codecs
 import ctypes
 import re
+from dataclasses import dataclass
 
 LIBRARY_IDENTIFIER = "libvterm.so.0 (requires system libvterm 0.3.x)"
 
@@ -25,6 +26,76 @@ LIBRARY_IDENTIFIER = "libvterm.so.0 (requires system libvterm 0.3.x)"
 class VTermRect(ctypes.Structure):
     _fields_ = [("start_row", ctypes.c_int), ("end_row", ctypes.c_int),
                 ("start_col", ctypes.c_int), ("end_col", ctypes.c_int)]
+
+
+class VTermPos(ctypes.Structure):
+    _fields_ = [
+        ("row", ctypes.c_int),
+        ("col", ctypes.c_int),
+    ]
+
+
+class VTermColor(ctypes.Union):
+    _fields_ = [
+        ("raw", ctypes.c_uint8 * 4),
+    ]
+
+
+class VTermScreenCell(ctypes.Structure):
+    # Public libvterm 0.3.x screen-cell layout on the supported Linux ABI.
+    _fields_ = [
+        ("chars", ctypes.c_uint32 * 6),
+        ("width", ctypes.c_byte),
+        ("attrs", ctypes.c_uint),
+        ("fg", VTermColor),
+        ("bg", VTermColor),
+    ]
+
+
+@dataclass(frozen=True)
+class ObservedCell:
+    text: str
+    width: int
+    foreground: tuple
+    background: tuple
+    reverse: bool
+    continuation: bool
+
+
+def _color(color):
+    kind, first, second, third = color.raw
+
+    if kind & 0x06:
+        return ("default",)
+
+    if kind & 0x01:
+        return ("indexed", first)
+
+    return ("rgb", first, second, third)
+
+
+def _observed_cell(cell):
+    continuation = cell.chars[0] == 0xffffffff
+
+    text = ""
+    if not continuation:
+        for scalar in cell.chars:
+            if scalar == 0:
+                break
+            text += chr(scalar)
+
+        if not text:
+            text = " "
+
+    return ObservedCell(
+        text=text,
+        width=0 if continuation else cell.width,
+        foreground=_color(cell.fg),
+        background=_color(cell.bg),
+        # bold:1, underline:2, italic:1, blink:1, reverse:1.
+        reverse=bool(cell.attrs & 0x20),
+        continuation=continuation,
+    )
 
 
 def _load_library():
@@ -41,6 +112,11 @@ def _load_library():
         "vterm_screen_flush_damage": ([ctypes.c_void_p], None),
         "vterm_screen_get_text": ([ctypes.c_void_p, ctypes.POINTER(ctypes.c_char),
                                    ctypes.c_size_t, VTermRect], ctypes.c_size_t),
+        "vterm_screen_get_cell": ([
+            ctypes.c_void_p,
+            VTermPos,
+            ctypes.POINTER(VTermScreenCell),
+        ], ctypes.c_int),
     }
     for name, (arguments, result) in signatures.items():
         function = getattr(library, name)
@@ -142,6 +218,50 @@ class TerminalObservation:
                 raise RuntimeError("libvterm row text exceeds buffer capacity")
             rows.append(buffer.raw[:count].decode("utf-8", errors="strict"))
         return tuple(rows)
+
+    def styled_snapshot(self):
+        """Immutable physical-cell observation, including rendition.
+
+        Unicode text offsets are not terminal column coordinates.
+        Wide-cell continuation remains explicit.
+        """
+        self._ensure_open()
+        _library.vterm_screen_flush_damage(self._screen)
+
+        rows = []
+
+        for row in range(self.rows):
+            cells = []
+
+            for column in range(self.columns):
+                raw = VTermScreenCell()
+
+                if not _library.vterm_screen_get_cell(
+                        self._screen,
+                        VTermPos(row, column),
+                        ctypes.byref(raw)):
+                    raise RuntimeError(
+                        "libvterm cell unavailable at %d,%d"
+                        % (row, column))
+
+                cells.append(_observed_cell(raw))
+
+            rows.append(tuple(cells))
+
+        return tuple(rows)
+
+    def styled_boundary(self):
+        self._ensure_open()
+        return self.received, self.styled_snapshot()
+
+    def styled_transitioned(self, boundary, predicate):
+        self._ensure_open()
+        received, previous = boundary
+        return (
+            self.received > received
+            and not predicate(previous)
+            and bool(predicate(self.styled_snapshot()))
+        )
 
     def matches(self, pattern, rows=None):
         self._ensure_open()

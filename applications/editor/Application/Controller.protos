@@ -83,12 +83,35 @@ conflict: (ui, session) =>
             choice("saveAs", "Save As")),
         data: { kind: "conflict" }.freeze())
 
-saveAsPrompt: (ui, session, after: null) => {
+/// Directory observations occur before installing the overlay,
+/// outside the desktop presentation guard.
+filePrompt: (app, ui, session, mode, initial: "", data: null) => {
+    admitted: app.fs !== null
+    if(mode == "saveAs") {
+        admitted = admitted && known(app, session) &&
+            Commands.canSave(app)
+    }
+
+    if(admitted) {
+        directory: Path.relative()
+        observation: Persistence.observeDirectory(
+            app.io, app.fs, directory)
+
+        if((ui.modal === null) &&
+           ((session === null) || known(app, session))) {
+            Desktop.fileChooser(ui, session, mode,
+                directory, observation, initial: initial, data: data)
+        }
+    }
+    null
+}
+
+saveAsPrompt: (app, ui, session, after: null) => {
     initial: ""
     if(session.path !== null) {
         initial = Persistence.pathText(session.path)
     }
-    Desktop.prompt(ui, session, "Save As", "saveAs",
+    filePrompt(app, ui, session, "saveAs",
         initial: initial, data: after)
 }
 
@@ -164,7 +187,7 @@ advanceQuit: (screen, app, ui) => {
         } else {
             if(decision.action == "save") {
                 if(session.path === null) {
-                    saveAsPrompt(ui, session, after: "quit")
+                    saveAsPrompt(app, ui, session, after: "quit")
                 } else {
                     saved: Commands.save(app, target: session)
                     if((saved === true) && !Document.dirty(session)) {
@@ -239,7 +262,7 @@ saveFinished: (screen, app, ui, session, after) => {
 save: (screen, app, ui, session, after: null) => {
     outcome: Commands.save(app, target: session)
     if(outcome == "needsName") {
-        saveAsPrompt(ui, session, after: after)
+        saveAsPrompt(app, ui, session, after: after)
     } else {
         if(outcome === true) {
             saveFinished(screen, app, ui, session, after)
@@ -261,6 +284,84 @@ findNext: (session) => {
     }
 }
 
+/// A request belongs to both the installed modal and its current
+/// directory observation. Equality of path text is not sufficient.
+currentFileIntent: (app, ui, modal, intent) =>
+    (ui.modal === modal) &&
+    ((modal.session === null) || known(app, modal.session)) &&
+    (intent.snapshot === modal.chooser.snapshot())
+
+/// Consumes the actual public chooser intent outside presentation.
+fileAnswer: (screen, app, ui, modal, intent) => {
+    if(currentFileIntent(app, ui, modal, intent)) {
+        session: modal.session
+        chooser: modal.chooser
+
+        admitted: app.fs !== null
+        if(modal.action == "saveAs") {
+            admitted = admitted && known(app, session) &&
+                Commands.canSave(app)
+        }
+
+        if(!admitted) {
+            cancel(app, ui, session,
+                message: "Cancelled: required authority unavailable")
+        } else {
+            if(intent.kind == "navigate") {
+                observation: Persistence.observeDirectory(
+                    app.io, app.fs, intent.path)
+
+                if(currentFileIntent(app, ui, modal, intent)) {
+                    if(observation.entries === null) {
+                        chooser.setMessage(observation.message)
+                    } else {
+                        chooser.setDirectory(
+                            intent.path, observation.entries)
+                    }
+                }
+            }
+
+            if(intent.kind == "accept") {
+                valid: true
+
+                // Quit must retain the exact approved document text.
+                if(modal.data == "quit") {
+                    quit: ui.quit
+                    valid = false
+                    if((quit !== null) && sameMembers(app, quit)) {
+                        if(quit.saveIndex < quit.choices.size()) {
+                            decision: quit.choices[quit.saveIndex]
+                            valid = (decision.session === session) &&
+                                (decision.action == "save") &&
+                                (decision.text == session.editor.text())
+                        }
+                    }
+                }
+
+                if(!valid) {
+                    cancel(app, ui, session,
+                        message: "Quit cancelled: document changed")
+                } else {
+                    Desktop.clearOverlay(ui)
+
+                    if(modal.action == "open") {
+                        Commands.openDocument(app, intent.path)
+                    } else {
+                        if(Commands.saveAs(app, intent.path,
+                            target: session)) {
+                            saveFinished(screen, app, ui,
+                                session, modal.data)
+                        } else {
+                            ui.quit = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+    null
+}
+
 /// Answers the exact prompt record, never whichever document happens
 /// to be active when Enter is received.
 answer: (screen, app, ui, prompt) => {
@@ -268,25 +369,6 @@ answer: (screen, app, ui, prompt) => {
     text: prompt.editor.text()
     action: prompt.action
     Desktop.clearOverlay(ui)
-
-    if((action == "open") || (action == "saveAs")) {
-        path: Commands.promptPath(text)
-        if(path === null) {
-            ui.quit = null
-            report(app, session,
-                "Not a portable relative path: nothing was changed")
-        } else {
-            if(action == "open") {
-                Commands.openDocument(app, path)
-            } else {
-                if(Commands.saveAs(app, path, target: session)) {
-                    saveFinished(screen, app, ui, session, prompt.data)
-                } else {
-                    ui.quit = null
-                }
-            }
-        }
-    }
 
     if((action == "find") || (action == "replaceFind")) {
         if(text.size() == 0) {
@@ -382,7 +464,7 @@ settle: (screen, app, ui, modal, selected) => {
                         }
                     }
                     if(selected == "saveAs") {
-                        saveAsPrompt(ui, session)
+                        saveAsPrompt(app, ui, session)
                     }
                 }
             }
@@ -404,7 +486,7 @@ command: (screen, app, ui, id, session) => {
                 if(id == "new") { Commands.newDocument(app) }
                 if(id == "open") {
                     if(app.fs !== null) {
-                        Desktop.prompt(ui, session, "Open file", "open")
+                        filePrompt(app, ui, session, "open")
                     }
                 }
 
@@ -422,7 +504,7 @@ command: (screen, app, ui, id, session) => {
                     }
                     if(id == "saveAs") {
                         if(Commands.canSave(app)) {
-                            saveAsPrompt(ui, session)
+                            saveAsPrompt(app, ui, session)
                         }
                     }
 
@@ -479,9 +561,11 @@ execute: (screen, app, ui, pending) => {
         session: pending.session
 
         if((kind == "answer") || (kind == "choice") ||
-           (kind == "cancel")) {
+           (kind == "cancel") || (kind == "fileIntent")) {
             modal: pending.data
-            if(kind == "choice") { modal = pending.data.modal }
+            if((kind == "choice") || (kind == "fileIntent")) {
+                modal = pending.data.modal
+            }
 
             if((ui.modal !== null) && (modal === ui.modal) &&
                (modal.session === session)) {
@@ -497,6 +581,10 @@ execute: (screen, app, ui, pending) => {
                     }
                     if(kind == "choice") {
                         settle(screen, app, ui, modal, pending.data.choice)
+                    }
+                    if(kind == "fileIntent") {
+                        fileAnswer(screen, app, ui, modal,
+                            pending.data.intent)
                     }
                 }
             }

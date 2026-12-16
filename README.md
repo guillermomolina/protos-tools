@@ -6,9 +6,9 @@ demonstrate and use Protos as a general-purpose application development
 platform, by building ordinary, independently developed applications on top of
 the public Protos language and Standard Library.
 
-> **Status:** ProtosEdit 0.2.0 — multi-document terminal desktop.
+> **Status:** ProtosEdit 0.3.0 — reusable terminal widgets and file selection.
 
-> **Known runtime limitation:** On the Native 0.4.295-SNAPSHOT build used for acceptance, the first desktop draw of a single-line 1 MiB document can exceed the 60-second PTY deadline and require forced termination, which cannot restore the terminal. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction independently. Focal PTY acceptance: 39/41; full integrated acceptance is not claimed.
+> **Known runtime limitation:** Native 0.4.297-SNAPSHOT still fails initial desktop readiness for the single-line 1 MiB fixtures in PTY scenarios 29 and 30. A timeout can require termination without terminal restoration. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction. Full Native PTY acceptance: 46/48, with no skipped scenarios. The owner approved independent functional publication; `make check-all` did not pass.
 
 ## Related projects
 
@@ -21,7 +21,7 @@ the public Protos language and Standard Library.
 
 | Application | Description | Status |
 | --- | --- | --- |
-| ProtosEdit | Multi-document terminal source and text editor | 0.2.0 — focal Native acceptance; known runtime limitation |
+| ProtosEdit | Multi-document terminal source and text editor | 0.3.0 — reusable widgets; 46/48 Native PTY; known runtime limitation |
 | File Manager | Dual-pane terminal file manager inspired by Midnight Commander | Proposed |
 | Viewer | Standalone text and binary file viewer | Proposed |
 
@@ -84,6 +84,17 @@ is required for complete acceptance. An existing desktop session
 may be used with the user's consent; the test changes its clipboard. The Makefile does not install Protos
 or certify the supplied launcher's runtime type. `make acceptance ONLY=09-save-as`
 selects a focal scenario; `make check-all` always selects all scenarios.
+
+## Reusable terminal widgets
+
+ProtosEdit consumes the public reusable terminal widgets delivered by
+[I215](https://github.com/guillermomolina/protos/issues/1533).
+The application uses FileChooser for Open and Save As, including its
+ListBox and Unicode TextBox, together with menu separators and the
+updated modern desktop presentation.
+
+See the [FileChooser tutorial](applications/editor/tutorials/06-file-chooser.md)
+and [TOOL021](https://github.com/guillermomolina/protos/issues/1537).
 
 ## Selected Editor execution model
 

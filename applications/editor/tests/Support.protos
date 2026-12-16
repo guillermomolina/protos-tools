@@ -143,10 +143,22 @@ planned: (value) => {
 /// values are a metadata record, null (proven absence) or failure(error);
 /// contents are Bytes or failure(error). `publish` answers a receipt or
 /// signals. Every call is appended to the single `calls` slot.
-io: (entries, contents, publish: null) => {
+io: (entries, contents, publish: null, listDirectory: null) => {
     record: null
     record = {
         calls: Array()
+        directoryCalls: Array()
+        listDirectory: (fs, path) => {
+            record.directoryCalls = Arrays.append(
+                record.directoryCalls, path)
+            result: null
+            if(listDirectory === null) {
+                result = resolved(Array())
+            } else {
+                result = listDirectory(fs, path)
+            }
+            result
+        }
         entries: entries
         contents: contents
         metadata: (fs, path) => {

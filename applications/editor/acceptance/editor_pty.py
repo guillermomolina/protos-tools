@@ -151,11 +151,81 @@ STATUS_PREFIX = re.compile(
     r"(?:Mark off|MARK ON) \| "
 )
 
-BUTTON = re.compile(
-    r"(?:>\s*|\[\s*)"
-    r"(Save As|Save|Discard|Cancel|Reload)"
-    r"(?:\s*<|\s*\])"
+
+# Effective rendition of the extended modern desktop under the
+# acceptance terminal profile. These are observation expectations,
+# not application styles or public Standard Library constants.
+
+MENU_BACKGROUND = ("indexed", 254)
+MENU_FOREGROUND = ("indexed", 235)
+SELECTED_BACKGROUND = ("indexed", 24)
+SELECTED_FOREGROUND = ("indexed", 231)
+SELECTED_MNEMONIC = ("indexed", 222)
+SELECTED_DISABLED = ("indexed", 152)
+ACTIVE_BACKGROUND = ("indexed", 240)
+ACTIVE_FOREGROUND = ("indexed", 254)
+INACTIVE_TITLE_FOREGROUND = ("indexed", 146)
+INACTIVE_TITLE_BACKGROUND = ("indexed", 238)
+INACTIVE_TAB_FOREGROUND = ("indexed", 109)
+INACTIVE_TAB_BACKGROUND = ("indexed", 234)
+ACTIVE_FRAME_FOREGROUND = ("indexed", 111)
+INACTIVE_FRAME_FOREGROUND = ("indexed", 66)
+FRAME_BACKGROUND = ("indexed", 234)
+CONTENT_BACKGROUND = ("indexed", 236)
+OVERLAY_BORDER = ("indexed", 111)
+BUTTON_BACKGROUND = ("indexed", 152)
+BUTTON_FOREGROUND = ("indexed", 235)
+
+PROMPT_TITLES = (
+    "Open file",
+    "Save As",
+    "Find",
+    "Replace: find",
+    "Replace with",
+    "Go to line",
 )
+
+CONFIRMATION_TITLES = (
+    "Unsaved changes",
+    "File changed on disk",
+)
+
+
+class ObservedFrame(tuple):
+    """Text rows with the same observation's physical-cell attributes."""
+
+    def __new__(cls, rows, cells):
+        frame = super().__new__(cls, rows)
+        frame.cells = tuple(cells)
+        return frame
+
+    def crop(self, top, bottom, left, right):
+        cells = tuple(
+            row[left:right]
+            for row in self.cells[top:bottom]
+        )
+        return ObservedFrame(
+            tuple(
+                "".join(cell.text for cell in row)
+                for row in cells
+            ),
+            cells,
+        )
+
+
+def observe_frame(observer):
+    return ObservedFrame(
+        observer.snapshot(),
+        observer.styled_snapshot(),
+    )
+
+
+def styled(cell, foreground, background):
+    return (
+        cell.foreground == foreground
+        and cell.background == background
+        and not cell.reverse
+    )
 
 
 def desktop_bar(rows):
@@ -164,75 +234,417 @@ def desktop_bar(rows):
     )
 
 
+def selected_heading(rows, heading):
+    if not desktop_bar(rows):
+        return False
+
+    line = rows[0]
+
+    matches = tuple(re.finditer(
+        r"(?<!\S)" + re.escape(heading) + r"(?!\S)",
+        line,
+    ))
+
+    if len(matches) != 1:
+        return False
+
+    match = matches[0]
+    cells = rows.cells[0][match.start():match.end()]
+
+    return bool(cells) and all(
+        cell.background == SELECTED_BACKGROUND
+        and cell.foreground in (
+            SELECTED_FOREGROUND,
+            SELECTED_MNEMONIC,
+        )
+        and not cell.reverse
+        for cell in cells
+    )
+
+
+def styled_tab_face(face, foreground, background):
+    """Check each glyph owner, including wide-cell custody.
+
+    A continuation has no independent text or rendition
+    requirement. Its preceding glyph owns both cells.
+    """
+    index = 0
+
+    while index < len(face):
+        cell = face[index]
+
+        if cell.continuation:
+            return False
+
+        if cell.width not in (1, 2):
+            return False
+
+        if not styled(cell, foreground, background):
+            return False
+
+        if cell.width == 2:
+            if index + 1 >= len(face):
+                return False
+
+            following = face[index + 1]
+
+            if (
+                not following.continuation
+                or following.width != 0
+                or following.text
+            ):
+                return False
+
+        index += cell.width
+
+    return True
+
+
 def active_tab(rows, caption):
     if len(rows) < 3 or not desktop_bar(rows):
         return False
 
-    pattern = r"(?:^|\|)\*" + re.escape(caption) + r" +x\|"
-    return re.search(pattern, rows[1]) is not None
+    cells = rows.cells[1]
+    left = 0
+
+    for right, cell in enumerate(cells):
+        if cell.text != "|":
+            continue
+
+        face = cells[left:right + 1]
+        text = "".join(c.text for c in face)
+
+        if text.rstrip("|").strip() in (
+                caption + " ×", caption + " x"):
+            if styled_tab_face(
+                    face,
+                    ACTIVE_FOREGROUND,
+                    ACTIVE_BACKGROUND,
+            ):
+                return True
+
+        left = right + 1
+
+    return False
 
 
 def menu_region(rows):
-    if not desktop_bar(rows):
+    if len(rows) < 4 or not desktop_bar(rows):
         return ()
 
-    if not any(
-        "[" + heading + "]" in rows[0]
-        for heading in MENU_HEADINGS
-    ):
+    headings = [
+        heading for heading in MENU_HEADINGS
+        if selected_heading(rows, heading)
+    ]
+
+    if len(headings) != 1:
         return ()
 
-    return rows[1:-1]
+    # A selected heading alone is not an open menu list.
+    anchor = rows[0].index(headings[0]) - 1
+    cells = rows.cells[1]
+
+    for left, cell in enumerate(cells):
+        if cell.text != "┌":
+            continue
+
+        if left > anchor:
+            continue
+
+        if not styled(
+                cell, MENU_FOREGROUND, MENU_BACKGROUND):
+            continue
+
+        for right in range(left + 2, len(cells)):
+            if cells[right].text != "┐":
+                continue
+
+            top = cells[left:right + 1]
+
+            if not all(
+                styled(c, MENU_FOREGROUND, MENU_BACKGROUND)
+                for c in top
+            ):
+                continue
+
+            if not all(
+                c.text == "─" for c in top[1:-1]
+            ):
+                continue
+
+            # A menu box shifted left must remain bounded by the
+            # same terminal's right edge.
+            if left != anchor and right != len(cells) - 1:
+                continue
+
+            for bottom in range(2, len(rows) - 1):
+                line = rows.cells[bottom]
+
+                if (
+                    line[left].text == "└"
+                    and line[right].text == "┘"
+                    and all(
+                        styled(
+                            c,
+                            MENU_FOREGROUND,
+                            MENU_BACKGROUND,
+                        )
+                        for c in line[left:right + 1]
+                    )
+                    and all(
+                        c.text == "─"
+                        for c in line[left + 1:right]
+                    )
+                ):
+                    return rows.crop(
+                        1, bottom + 1, left, right + 1
+                    )
+
+    return ()
+
+
+# Declared application menu mnemonics. The modern renderer
+# may display these as textual hints when accentuation is
+# unavailable, including for disabled entries.
+MENU_MNEMONICS = {
+    "New": "n",
+    "Open...": "o",
+    "Save": "s",
+    "Save As...": "a",
+    "Reload": "r",
+    "Close": "c",
+    "Quit": "q",
+    "Undo": "u",
+    "Redo": "r",
+    "Toggle mark": "m",
+    "Copy": "c",
+    "Cut": "t",
+    "Paste": "p",
+    "Find...": "f",
+    "Find next": "n",
+    "Replace...": "r",
+    "Go to line...": "g",
+    "Horizontal tabs": "h",
+    "Vertical tabs": "v",
+    "Resize sidebar": "r",
+    "Next": "n",
+    "Previous": "p",
+    "Windows": "w",
+    "Cascade": "c",
+}
 
 
 def selected_entry(rows, label, available=None):
-    if available is None:
-        marker = "[ !]"
-    else:
-        marker = " " if available else "!"
+    region = menu_region(rows)
 
-    pattern = (
-        r"(?:^|[|│])\s*>"
-        + marker
+    if not region:
+        return False
+
+    mnemonic = MENU_MNEMONICS.get(label)
+    hint = ""
+
+    if mnemonic is not None:
+        hint = (
+            r"(?:\s+\("
+            + re.escape(mnemonic)
+            + r"\))?"
+        )
+
+    pattern = re.compile(
+        r"^\s*"
         + re.escape(label)
-        + r" *(?:F[0-9]+ *)?(?:[|│]|$)"
+        + hint
+        + r"(?:\s+F[0-9]+)?\s*$"
     )
 
-    return any(
-        re.search(pattern, row)
-        for row in menu_region(rows)
-    )
+    for line in region.cells[1:-1]:
+        if line[0].text != "│" or line[-1].text != "│":
+            continue
+
+        face = line[1:-1]
+        text = "".join(cell.text for cell in face)
+
+        if not pattern.fullmatch(text):
+            continue
+
+        if not all(
+            cell.background == SELECTED_BACKGROUND
+            and not cell.reverse
+            for cell in face
+        ):
+            continue
+
+        foregrounds = {
+            cell.foreground
+            for cell in face
+            if cell.text.strip()
+        }
+
+        enabled = (
+            bool(foregrounds)
+            and foregrounds <= {
+                SELECTED_FOREGROUND,
+                SELECTED_MNEMONIC,
+            }
+        )
+
+        disabled = foregrounds == {SELECTED_DISABLED}
+
+        if available is None:
+            return enabled or disabled
+
+        return enabled if available else disabled
+
+    return False
+
+
+def overlay_region(rows, title):
+    if not desktop_bar(rows):
+        return ()
+
+    for top in range(2, len(rows) - 2):
+        line = rows.cells[top]
+
+        for left, cell in enumerate(line):
+            if cell.text != "┌":
+                continue
+
+            if not styled(
+                cell, OVERLAY_BORDER, CONTENT_BACKGROUND
+            ):
+                continue
+
+            for right in range(left + 3, len(line)):
+                if line[right].text != "┐":
+                    continue
+
+                band = line[left + 1:right]
+
+                if not all(
+                    styled(
+                        c, ACTIVE_FOREGROUND, ACTIVE_BACKGROUND
+                    )
+                    for c in band
+                ):
+                    continue
+
+                text = "".join(c.text for c in band).strip()
+
+                if not re.fullmatch(
+                    re.escape(title) + r"\s+[×x]", text
+                ):
+                    continue
+
+                for bottom in range(top + 1, len(rows) - 1):
+                    edge = rows.cells[bottom]
+
+                    if (
+                        edge[left].text == "└"
+                        and edge[right].text == "┘"
+                        and all(
+                            styled(
+                                c,
+                                OVERLAY_BORDER,
+                                CONTENT_BACKGROUND,
+                            )
+                            for c in edge[left:right + 1]
+                        )
+                        and all(
+                            c.text == "─"
+                            for c in edge[left + 1:right]
+                        )
+                    ):
+                        return rows.crop(
+                            top, bottom + 1,
+                            left, right + 1,
+                        )
+
+    return ()
 
 
 def button_labels(rows):
-    for row in rows:
-        labels = BUTTON.findall(row)
+    if not rows:
+        return []
 
-        if "Cancel" in labels and (
-            "Discard" in labels or "Reload" in labels
-        ):
+    valid = {
+        "Save As", "Save", "Discard",
+        "Cancel", "Reload", "Open", "OK",
+    }
+
+    for line in rows.cells:
+        labels = []
+        current = []
+
+        def flush():
+            if current:
+                label = "".join(current).strip()
+
+                if label in valid:
+                    labels.append(label)
+
+                current.clear()
+
+        for cell in line:
+            button = (
+                styled(
+                    cell,
+                    BUTTON_FOREGROUND,
+                    BUTTON_BACKGROUND,
+                )
+                or styled(
+                    cell,
+                    SELECTED_FOREGROUND,
+                    SELECTED_BACKGROUND,
+                )
+            )
+
+            if button:
+                current.append(cell.text)
+            else:
+                flush()
+
+        flush()
+
+        if labels:
             return labels
 
     return []
 
 
 def confirmation_region(rows):
-    for index, row in enumerate(rows[2:-1], 2):
-        if (
-            "Unsaved changes" in row
-            or "File changed on disk" in row
+    for title in CONFIRMATION_TITLES:
+        region = overlay_region(rows, title)
+
+        if region and button_labels(region) in (
+            ["Save", "Discard", "Cancel"],
+            ["Cancel", "Discard"],
+            ["Cancel", "Reload", "Save As"],
         ):
-            region = rows[index:-1]
-            if button_labels(region):
-                return region
+            return region
 
     return ()
 
 
 def prompt_region(rows):
-    for index, row in enumerate(rows[2:-1], 2):
-        if PROMPT_HINT in row:
-            return rows[index:-1]
+    for title in PROMPT_TITLES:
+        region = overlay_region(rows, title)
+
+        if not region:
+            continue
+
+        if title in ("Open file", "Save As"):
+            if (
+                any("Location:" in row for row in region)
+                and any("Name" in row for row in region)
+                and button_labels(region) == [
+                    "Open" if title == "Open file" else "Save As",
+                    "Cancel",
+                ]
+            ):
+                return region
+
+        elif any(PROMPT_HINT in row for row in region):
+            return region
 
     return ()
 
@@ -241,9 +653,22 @@ def editing(rows):
     return (
         len(rows) >= 6
         and desktop_bar(rows)
-        and not menu_region(rows)
-        and not confirmation_region(rows)
-        and not prompt_region(rows)
+        and not any(
+            selected_heading(rows, heading)
+            for heading in MENU_HEADINGS
+        )
+        and not any(
+            overlay_region(rows, title)
+            for title in (
+                PROMPT_TITLES
+                + CONFIRMATION_TITLES
+                + ("ProtosEdit",)
+            )
+        )
+        and not any(
+            SMALL_WARNING in row
+            for row in rows
+        )
         and (
             STATUS_PREFIX.match(rows[-1]) is not None
             or rows[-1].strip() == "No documents"
@@ -530,7 +955,7 @@ class PtySession:
             self.eof = set()
             self.last_screen = None
             self.process = None
-            self.phase = self.observer.boundary()
+            self.phase = self.observer.received, self.frame()
             self.timedOut = False
             self.killed = False
             self.diagnostic_interrupt = False
@@ -558,13 +983,16 @@ class PtySession:
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
     def boundary(self, action):
-        self.phase = self.observer.boundary()
+        self.phase = self.observer.received, self.frame()
         self.progress("action: " + action)
 
     def progress(self, message):
         self.logs["progress"].write(("%.6f %dx%d received=%d %s\n" % (
             time.monotonic(), self.rows, self.columns, self.observer.received, message)).encode("utf-8"))
         self.logs["progress"].flush()
+
+    def frame(self):
+        return observe_frame(self.observer)
 
     def snapshot(self):
         rows = self.observer.snapshot()
@@ -635,13 +1063,19 @@ class PtySession:
         while True:
             if self.process.poll() is not None:
                 raise Failure("process exited while expecting live session: " + description)
-            rows = self.observer.snapshot()
+            rows = self.frame()
             if mode == "ready":
                 matched = predicate(rows)
             elif mode == "redraw":
                 matched = self.observer.received > self.phase[0] and predicate(rows)
             else:
-                matched = self.observer.transitioned(self.phase, predicate)
+                received, previous = self.phase
+
+                matched = (
+                    self.observer.received > received
+                    and not predicate(previous)
+                    and bool(predicate(rows))
+                )
             if matched:
                 self.progress("completed: " + description)
                 return
@@ -670,7 +1104,7 @@ class PtySession:
         elif pattern == "Save As":
             predicate = lambda rows: (
                 bool(prompt_region(rows))
-                and any("Save As" in row for row in rows[2:-1])
+                and bool(overlay_region(rows, "Save As"))
             )
 
         elif pattern.startswith("Saved "):
@@ -760,7 +1194,7 @@ def text(value):
     def step(session):
         session.boundary("type " + repr(value))
         for ch in value:
-            previous = session.observer.snapshot()
+            previous = session.frame()
             session.send(ch.encode("utf-8"))
             if session.rows >= 2 and session.columns >= 4:
                 session.wait(lambda rows: rows != previous, "typed character visible", mode="redraw")
@@ -792,7 +1226,7 @@ def command(name, available=True):
         session.wait(
             lambda rows: (
                 desktop_bar(rows)
-                and "[File]" in rows[0]
+                and selected_heading(rows, "File")
                 and selected_entry(rows, "New", True)
             ),
             "File menu and selected New",
@@ -805,7 +1239,7 @@ def command(name, available=True):
             session.wait(
                 lambda rows: (
                     desktop_bar(rows)
-                    and "[File]" in rows[0]
+                    and selected_heading(rows, "File")
                     and not selected_entry(rows, "New")
                 ),
                 "menu heading selection",
@@ -817,7 +1251,7 @@ def command(name, available=True):
             session.wait(
                 lambda rows: (
                     desktop_bar(rows)
-                    and "[" + heading + "]" in rows[0]
+                    and selected_heading(rows, heading)
                     and selected_entry(rows, entries[0][1])
                 ),
                 heading + " menu and first item",
@@ -856,7 +1290,10 @@ def command(name, available=True):
         elif name != "quit":
             session.wait(
                 lambda rows: desktop_bar(rows)
-                and not menu_region(rows),
+                and not any(
+                    selected_heading(rows, item)
+                    for item in MENU_HEADINGS
+                ),
                 "command menu disappeared",
             )
 
@@ -878,7 +1315,7 @@ def successful_save(name):
 
 def resize(rows, columns):
     def step(session):
-        previous = session.observer.snapshot()
+        previous = session.frame()
 
         if session.rows >= 6 and session.columns >= 20:
             session.restore_confirmation = bool(
@@ -957,7 +1394,7 @@ def CONFIRM(session):
     session.wait_for(rb"Unsaved changes")
 
     labels = button_labels(
-        confirmation_region(session.observer.snapshot())
+        confirmation_region(session.frame())
     )
 
     check(
@@ -973,7 +1410,7 @@ def CONFIRM_NO_SAVE(session):
     CONFIRM(session)
 
     labels = button_labels(
-        confirmation_region(session.observer.snapshot())
+        confirmation_region(session.frame())
     )
 
     check(
@@ -1089,7 +1526,8 @@ def scenarios(h):
             def contents(rows):
                 region = prompt_region(rows)
                 return bool(region) and any(
-                    value in line for line in region[1:]
+                    "Name" in line and value in line
+                    for line in region[1:]
                 )
             session.wait(contents, "Save as prompt contains " + value, mode="ready")
         return [keys("end"), keys(*["backspace"] * 5), text(value), verify, keys("enter")]
@@ -1374,11 +1812,12 @@ def scenarios(h):
 
     def desktop_modal(title, caption=None):
         def predicate(rows):
-            body = rows[2:-1]
+            region = overlay_region(rows, title)
             return (
-                any(title in row for row in body)
+                bool(region)
                 and (caption is None or any(
-                    caption in row for row in body))
+                    line.strip("│ ") == caption
+                    for line in region[1:-1]))
             )
         return desktop_expect(predicate, "modal: " + title)
 
@@ -1389,8 +1828,8 @@ def scenarios(h):
 
             session.wait(
                 lambda rows: desktop_bar(rows)
-                and "[File]" in rows[0]
-                and any("> New" in row for row in rows[1:]),
+                and selected_heading(rows, "File")
+                and selected_entry(rows, "New", True),
                 "public File menu with selected New",
             )
 
@@ -1433,7 +1872,7 @@ def scenarios(h):
                 read(directory, "b.txt") == b"def",
                 "cancelled Quit changed second file",
             )
-            rows = session.observer.snapshot()
+            rows = session.frame()
             check(
                 rows[1].count("a.txt") == 1
                 and rows[1].count("b.txt") == 1,
@@ -1525,7 +1964,7 @@ def scenarios(h):
         )
 
     def select_first_tab_with_mouse(session):
-        rows = session.observer.snapshot()
+        rows = session.frame()
 
         # The fixture has ASCII captions. The observed character
         # position is therefore also the exact terminal cell.
@@ -1624,29 +2063,34 @@ def scenarios(h):
             return False
 
         position = width - 1
-        workspace = rows[1:-1]
-        cells = []
+        workspace = rows.cells[1:-1]
 
-        for line in workspace:
-            if len(line) <= position:
+        if any(position >= len(line) for line in workspace):
+            return False
+
+        cells = tuple(
+            line[position] for line in workspace
+        )
+
+        middle = (len(cells) - 1) // 2
+
+        for index, cell in enumerate(cells):
+            if adjusting and index == middle:
+                if cell.text != "+":
+                    return False
+            elif cell.text not in ("|", "│"):
                 return False
-            cells.append(line[position])
 
-        allowed = ("|", "│")
+            if cell.reverse != adjusting:
+                return False
 
-        if adjusting:
-            middle = (len(cells) - 1) // 2
+            if cell.foreground != INACTIVE_FRAME_FOREGROUND:
+                return False
 
-            return (
-                cells[middle] == "+"
-                and all(
-                    cell in allowed
-                    for index, cell in enumerate(cells)
-                    if index != middle
-                )
-            )
+            if cell.background != FRAME_BACKGROUND:
+                return False
 
-        return all(cell in allowed for cell in cells)
+        return True
 
     def expect_splitter(width, adjusting=False):
         return desktop_expect(
@@ -1814,39 +2258,104 @@ def scenarios(h):
         if not desktop_bar(rows):
             return False
 
-        if row > len(rows):
+        if not 1 <= row <= len(rows):
             return False
 
-        line = rows[row - 1]
         start = column - 1
         end = start + width
+        line = rows.cells[row - 1]
 
-        if len(line) < end:
+        if start < 0 or end > len(line):
             return False
 
         segment = line[start:end]
-        marker = "*" if active else " "
-        control = "[v]" if maximized else "[^]"
+
+        edge = (
+            ACTIVE_FRAME_FOREGROUND if active
+            else INACTIVE_FRAME_FOREGROUND
+        )
+
+        foreground = (
+            ACTIVE_FOREGROUND if active
+            else INACTIVE_TITLE_FOREGROUND
+        )
+
+        background = (
+            ACTIVE_BACKGROUND if active
+            else INACTIVE_TITLE_BACKGROUND
+        )
+
+        if segment[0].text not in ("+", "┌"):
+            return False
+
+        if segment[-1].text not in ("+", "┐"):
+            return False
+
+        if not all(
+            styled(cell, edge, FRAME_BACKGROUND)
+            for cell in (segment[0], segment[-1])
+        ):
+            return False
+
+        band = segment[1:-1]
+
+        if not all(
+            styled(cell, foreground, background)
+            for cell in band
+        ):
+            return False
+
+        caption = "".join(
+            cell.text for cell in band[:-6]
+        ).strip()
+
+        controls = "".join(
+            cell.text for cell in band[-6:]
+        )
+
+        # Only the two public, admitted control families.
+        # Both preserve exact three-cell control regions.
+        expected = (
+            (" ▣  × ", " v  x ")
+            if maximized
+            else (" □  × ", " ^  x ")
+        )
 
         return (
-            segment[0] in ("+", "┌")
-            and segment[-1] in ("+", "┐")
-            and segment[1:].startswith(marker + name)
-            and segment.endswith(
-                control + "[x]" + segment[-1]
-            )
+            caption == name
+            and controls in expected
         )
 
     def window_bottom(rows, row, column):
-        if row > len(rows):
+        if not 1 <= row <= len(rows):
             return False
 
-        line = rows[row - 1]
+        line = rows.cells[row - 1]
+
+        if not 1 <= column <= len(line):
+            return False
+
+        cell = line[column - 1]
 
         return (
-            len(line) >= column
-            and line[column - 1] in ("+", "┘")
+            cell.text in ("+", "┘")
+            and styled(
+                cell,
+                ACTIVE_FRAME_FOREGROUND,
+                FRAME_BACKGROUND,
+            )
         )
+
+    def editor_resize_grip(rows, row, column):
+        if not 1 <= row <= len(rows):
+            return False
+
+        line = rows.cells[row - 1]
+
+        if not 1 <= column <= len(line):
+            return False
+
+        return line[column - 1].text in ("◢", "+")
 
     def layout_matches(rows, layout):
         if layout == "tileHorizontal":
@@ -1994,15 +2503,16 @@ def scenarios(h):
                     rows, "b.txt", 2, 46, 50, True
                 )
                 and window_bottom(rows, 31, 95)
+                and editor_resize_grip(rows, 30, 94)
             ),
-            "moved window and exact bottom-right grip",
+            "moved window and exact EditorView resize grip",
             mode="ready",
         )
 
         session.boundary("drag bottom-right resize grip")
 
-        mouse_report(session, 0, 31, 95)
-        mouse_report(session, 32, 27, 90)
+        mouse_report(session, 0, 30, 94)
+        mouse_report(session, 32, 26, 89)
 
         session.wait(
             lambda rows: (
@@ -2010,11 +2520,12 @@ def scenarios(h):
                     rows, "b.txt", 2, 46, 45, True
                 )
                 and window_bottom(rows, 27, 90)
+                and editor_resize_grip(rows, 26, 89)
             ),
             "window shrunk by four rows and five columns",
         )
 
-        mouse_report(session, 0, 27, 90, release=True)
+        mouse_report(session, 0, 26, 89, release=True)
 
     def window_mouse_gestures():
         files = {
@@ -2097,7 +2608,7 @@ def scenarios(h):
         )
 
     def drag_editor_selection(session):
-        rows = session.observer.snapshot()
+        rows = session.frame()
 
         check(
             visible_first_line(rows, "Xabcdefghij"),
@@ -2204,23 +2715,52 @@ def scenarios(h):
     # ------------------------------------------------------------
 
     def click_dirty_inactive_close(session):
-        rows = session.observer.snapshot()
+        rows = session.frame()
 
         check(
             active_tab(rows, "b.txt"),
             "second document must remain active",
         )
 
-        matches = list(
-            re.finditer(r"\* a\.txt +(x)\|", rows[1])
-        )
+        matches = []
+        cells = rows.cells[1]
+        left = 0
+
+        for right, cell in enumerate(cells):
+            if cell.text != "|":
+                continue
+
+            face = cells[left:right + 1]
+
+            caption = "".join(
+                item.text for item in face[:-2]
+            ).strip()
+
+            if (
+                len(face) >= 3
+                and caption == "* a.txt"
+                and face[-2].text in ("×", "x")
+                and all(
+                    styled(
+                        item,
+                        INACTIVE_TAB_FOREGROUND,
+                        INACTIVE_TAB_BACKGROUND,
+                    )
+                    for item in face
+                )
+            ):
+                # right is the zero-based separator column.
+                # The preceding cell is the close control.
+                matches.append(right)
+
+            left = right + 1
 
         check(
             len(matches) == 1,
             "exact inactive dirty close control not visible",
         )
 
-        column = matches[0].start(1) + 1
+        column = matches[0]
 
         mouse_click(session, 2, column)
 
@@ -2319,6 +2859,811 @@ def scenarios(h):
         ended(result)
         verify_bytes(d, files)
 
+    # ------------------------------------------------------------
+    # Public FileChooser: actual terminal input and filesystem
+    # effects, never application-internal widget inspection.
+    # ------------------------------------------------------------
+
+    def chooser_at(rows, title, location):
+        region = overlay_region(rows, title)
+
+        if not region:
+            return False
+
+        if button_labels(region) != [
+            "Open" if title == "Open file" else "Save As",
+            "Cancel",
+        ]:
+            return False
+
+        return any(
+            row.strip("│ ").endswith(
+                "Location: " + location
+            )
+            for row in region
+        )
+
+    def expect_chooser(title, location):
+        return desktop_expect(
+            lambda rows: chooser_at(
+                rows, title, location
+            ),
+            "chooser %s at %s" % (
+                title, location
+            ),
+        )
+
+    def chooser_geometry(rows, title):
+        region = overlay_region(rows, title)
+
+        check(
+            bool(region),
+            "expected complete chooser: " + title,
+        )
+
+        height = len(region.cells)
+        width = len(region.cells[0])
+
+        matches = []
+
+        for top, line in enumerate(rows.cells):
+            for left in range(len(line) - width + 1):
+                if (
+                    line[left:left + width]
+                    == region.cells[0]
+                ):
+                    matches.append((top, left))
+
+        check(
+            len(matches) == 1,
+            "chooser origin is not unique",
+        )
+
+        top, left = matches[0]
+
+        return region, top, left, height, width
+
+    def chooser_name_is(rows, title, value):
+        region = overlay_region(rows, title)
+
+        if not region:
+            return False
+
+        # The Name field occupies the fifth row from
+        # the bottom, above diagnostic and buttons.
+        line = region[-5]
+
+        if not line.startswith("│ Name "):
+            return False
+
+        field = line[len("│ Name "):-1]
+
+        # The reserved caret cell is presentation data.
+        field = field.replace("|", "", 1)
+
+        return field.strip() == value
+
+    def expect_chooser_name(title, value):
+        return desktop_expect(
+            lambda rows: chooser_name_is(
+                rows, title, value
+            ),
+            "chooser Name is " + repr(value),
+        )
+
+    def chooser_diagnostic(title, message):
+        def predicate(rows):
+            region = overlay_region(rows, title)
+
+            return (
+                bool(region)
+                and message in region[-4]
+            )
+
+        return desktop_expect(
+            predicate,
+            "chooser diagnostic: " + message,
+        )
+
+    def chooser_click_entry(title, caption):
+        def step(session):
+            rows = session.frame()
+
+            region, top, left, height, width = (
+                chooser_geometry(rows, title)
+            )
+
+            matches = []
+
+            # The Files list is bordered and has its
+            # own vertical scrollbar column.
+            for index in range(4, height - 6):
+                cells = region.cells[index]
+
+                if (
+                    cells[1].text != "│"
+                    or cells[-2].text != "│"
+                ):
+                    continue
+
+                face = "".join(
+                    cell.text
+                    for cell in cells[2:-3]
+                )
+
+                if face.rstrip() == caption:
+                    matches.append(index)
+
+            check(
+                len(matches) == 1,
+                "exact Files entry not visible: "
+                + caption,
+            )
+
+            mouse_click(
+                session,
+                top + matches[0] + 1,
+                left + 3,
+            )
+
+        return step
+
+    def chooser_click_button(title, label):
+        def step(session):
+            rows = session.frame()
+
+            region, top, left, height, width = (
+                chooser_geometry(rows, title)
+            )
+
+            line = region.cells[-3]
+            matches = []
+
+            for start in range(len(line)):
+                end = start + len(label)
+
+                if end > len(line):
+                    continue
+
+                face = line[start:end]
+
+                if "".join(
+                    cell.text for cell in face
+                ) != label:
+                    continue
+
+                if all(
+                    styled(
+                        cell,
+                        BUTTON_FOREGROUND,
+                        BUTTON_BACKGROUND,
+                    )
+                    or styled(
+                        cell,
+                        SELECTED_FOREGROUND,
+                        SELECTED_BACKGROUND,
+                    )
+                    for cell in face
+                ):
+                    matches.append(start)
+
+            check(
+                len(matches) == 1,
+                "exact chooser Button not visible: "
+                + label,
+            )
+
+            mouse_click(
+                session,
+                top + height - 2,
+                left + matches[0] + 1,
+            )
+
+        return step
+
+    def chooser_click_up(title):
+        def step(session):
+            rows = session.frame()
+
+            region, top, left, _, _ = (
+                chooser_geometry(rows, title)
+            )
+
+            line = region.cells[1]
+
+            matches = [
+                index
+                for index, cell in enumerate(line)
+                if cell.text in ("↑", "^")
+                and (
+                    styled(
+                        cell,
+                        BUTTON_FOREGROUND,
+                        BUTTON_BACKGROUND,
+                    )
+                    or styled(
+                        cell,
+                        SELECTED_FOREGROUND,
+                        SELECTED_BACKGROUND,
+                    )
+                )
+            ]
+
+            check(
+                len(matches) == 1,
+                "enabled Up control not visible",
+            )
+
+            mouse_click(
+                session,
+                top + 2,
+                left + matches[0] + 1,
+            )
+
+        return step
+
+    def chooser_fixture(name):
+        directory = h.directory(
+            name, {"a.txt": b"original\n"}
+        )
+
+        os.mkdir(
+            os.path.join(directory, "examples")
+        )
+
+        with open(
+            os.path.join(
+                directory, "examples", "sample.txt"
+            ),
+            "wb",
+        ) as handle:
+            handle.write(b"nested\n")
+
+        return directory
+
+    def verify_chooser_fixture(directory):
+        check(
+            read(directory, "a.txt") == b"original\n",
+            "original file changed",
+        )
+
+        check(
+            read(
+                directory, "examples/sample.txt"
+            ) == b"nested\n",
+            "nested source changed",
+        )
+
+    def chooser_focus_is(rows, title, part):
+        region = overlay_region(rows, title)
+
+        if not region:
+            return False
+
+        if part == "Files":
+            # The focused ListBox uses the complete
+            # active border rendition.
+            border = region.cells[3][1]
+
+            return (
+                "Files" in region[3]
+                and border.text in ("┌", "+")
+                and styled(
+                    border,
+                    ACTIVE_FOREGROUND,
+                    ACTIVE_BACKGROUND,
+                )
+            )
+
+        if part == "Up":
+            return any(
+                cell.text in ("↑", "^")
+                and styled(
+                    cell,
+                    SELECTED_FOREGROUND,
+                    SELECTED_BACKGROUND,
+                )
+                for cell in region.cells[1]
+            )
+
+        if part in ("Open", "Cancel"):
+            line = region.cells[-3]
+            matches = []
+
+            for start in range(
+                len(line) - len(part) + 1
+            ):
+                face = line[
+                    start:start + len(part)
+                ]
+
+                if "".join(
+                    cell.text for cell in face
+                ) == part:
+                    matches.append(face)
+
+            return (
+                len(matches) == 1
+                and all(
+                    styled(
+                        cell,
+                        SELECTED_FOREGROUND,
+                        SELECTED_BACKGROUND,
+                    )
+                    for cell in matches[0]
+                )
+            )
+
+        raise ValueError("Unknown chooser part: " + part)
+
+    def chooser_tab_to(title, part):
+        def step(session):
+            session.boundary(
+                "chooser Tab to " + part
+            )
+
+            session.send(session.keys["tab"])
+
+            session.wait(
+                lambda rows: chooser_focus_is(
+                    rows, title, part
+                ),
+                "chooser focus: " + part,
+            )
+
+        return step
+
+    def chooser_keyboard(profile="basic"):
+        check(
+            profile in ("basic", "desktop"),
+            "unknown chooser keyboard profile",
+        )
+
+        name = (
+            "chooser-keyboard"
+            if profile == "basic"
+            else "chooser-desktop-home"
+        )
+
+        directory = chooser_fixture(name)
+
+        # ProtosEdit's explicit keyboard-only mode
+        # acquires basic keys. Native Home belongs
+        # to the desktop profile.
+        selection_key = (
+            "down" if profile == "basic" else "home"
+        )
+
+        guest = ["Main", "a.txt"]
+
+        if profile == "basic":
+            guest = [
+                "Main", "--mouse=none", "a.txt",
+            ]
+
+        steps = [
+            desktop_ready("a.txt"),
+
+            command("open"),
+            expect_chooser("Open file", "/"),
+
+            # The initial focus belongs to Name.
+            text("examples/"),
+            keys("enter"),
+
+            expect_chooser(
+                "Open file", "examples"
+            ),
+
+            # Navigation refreshes the same compound
+            # chooser and returns focus to Name.
+            #
+            # Name -> Open -> Cancel -> Up -> Files.
+            chooser_tab_to("Open file", "Open"),
+            chooser_tab_to("Open file", "Cancel"),
+            chooser_tab_to("Open file", "Up"),
+            chooser_tab_to("Open file", "Files"),
+
+            keys(selection_key),
+
+            expect_chooser_name(
+                "Open file", "sample.txt"
+            ),
+
+            keys("enter"),
+
+            desktop_active(
+                "examples/sample.txt"
+            ),
+
+            desktop_expect(
+                lambda rows: visible_first_line(
+                    rows, "nested"
+                ),
+                "opened exact nested regular file",
+            ),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + guest,
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_chooser_fixture(directory)
+
+    def chooser_mouse_navigation():
+        name = "chooser-mouse-navigation"
+        directory = chooser_fixture(name)
+
+        steps = [
+            desktop_ready("a.txt"),
+
+            command("open"),
+            expect_chooser("Open file", "/"),
+
+            chooser_click_entry(
+                "Open file", "examples/"
+            ),
+
+            expect_chooser_name(
+                "Open file", "examples/"
+            ),
+
+            chooser_click_button(
+                "Open file", "Open"
+            ),
+
+            expect_chooser(
+                "Open file", "examples"
+            ),
+
+            chooser_click_up("Open file"),
+
+            expect_chooser("Open file", "/"),
+
+            chooser_click_entry(
+                "Open file", "examples/"
+            ),
+
+            expect_chooser_name(
+                "Open file", "examples/"
+            ),
+
+            chooser_click_button(
+                "Open file", "Open"
+            ),
+
+            expect_chooser(
+                "Open file", "examples"
+            ),
+
+            chooser_click_entry(
+                "Open file", "sample.txt"
+            ),
+
+            expect_chooser_name(
+                "Open file", "sample.txt"
+            ),
+
+            chooser_click_button(
+                "Open file", "Open"
+            ),
+
+            desktop_active(
+                "examples/sample.txt"
+            ),
+
+            desktop_expect(
+                lambda rows: visible_first_line(
+                    rows, "nested"
+                ),
+                "mouse opened exact nested file",
+            ),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + [
+                "Main", "a.txt",
+            ],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_chooser_fixture(directory)
+
+    def chooser_unicode_save_as():
+        name = "chooser-unicode-save-as"
+        directory = chooser_fixture(name)
+
+        target = "caf\u00e9\u754c.txt"
+        relative = "examples/" + target
+
+        steps = [
+            desktop_ready("a.txt"),
+            text("X"),
+
+            command("saveAs"),
+
+            expect_chooser("Save As", "/"),
+
+            # Save As starts with the existing
+            # exact relative filename.
+            keys("end"),
+            keys(*["backspace"] * 5),
+
+            text("examples/"),
+            keys("enter"),
+
+            expect_chooser("Save As", "examples"),
+
+            text(target),
+            keys("enter"),
+
+            successful_save(relative),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + [
+                "Main", "a.txt",
+            ],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_chooser_fixture(directory)
+
+        check(
+            read(directory, relative)
+                == b"Xoriginal\n",
+            "exact Unicode target was not published",
+        )
+
+        check(
+            sorted(os.listdir(
+                os.path.join(directory, "examples")
+            )) == sorted([
+                "sample.txt", target,
+            ]),
+            "unexpected staging or normalized name",
+        )
+
+    def chooser_invalid_navigation():
+        name = "chooser-invalid-navigation"
+        directory = chooser_fixture(name)
+
+        steps = [
+            desktop_ready("a.txt"),
+
+            command("open"),
+            expect_chooser("Open file", "/"),
+
+            text("../"),
+            keys("enter"),
+
+            chooser_diagnostic(
+                "Open file",
+                "Enter a nonempty portable relative path",
+            ),
+
+            keys("end"),
+            keys(*["backspace"] * 3),
+
+            text("missing/"),
+            keys("enter"),
+
+            chooser_diagnostic(
+                "Open file",
+                "Directory observation unavailable",
+            ),
+
+            # Failed navigation must preserve the
+            # previously admitted location and Name.
+            lambda session: check(
+                chooser_at(
+                    session.frame(), "Open file", "/"
+                ),
+                "failed navigation changed directory",
+            ),
+
+            lambda session: check(
+                chooser_name_is(
+                    session.frame(),
+                    "Open file",
+                    "missing/",
+                ),
+                "failed navigation changed Name",
+            ),
+
+            keys("escape"),
+            expect(rb"Cancelled"),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + [
+                "Main", "a.txt",
+            ],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_chooser_fixture(directory)
+
+        check(
+            sorted(os.listdir(directory))
+                == ["a.txt", "examples"],
+            "invalid navigation changed filesystem",
+        )
+
+    def chooser_reject_link():
+        name = "chooser-reject-link"
+        directory = chooser_fixture(name)
+
+        os.symlink(
+            "a.txt",
+            os.path.join(directory, "link.txt"),
+        )
+
+        steps = [
+            desktop_ready("a.txt"),
+
+            command("open"),
+            expect_chooser("Open file", "/"),
+
+            # The listing is not authority. Even a
+            # valid typed Path must undergo the
+            # application's current filesystem check.
+            text("link.txt"),
+            keys("enter"),
+
+            expect(rb"Cannot (open|inspect) link.txt"),
+
+            lambda session: check(
+                active_tab(
+                    session.frame(), "a.txt"
+                ),
+                "link unexpectedly changed active document",
+            ),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + [
+                "Main", "a.txt",
+            ],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_chooser_fixture(directory)
+
+        check(
+            os.path.islink(
+                os.path.join(directory, "link.txt")
+            ),
+            "link was replaced",
+        )
+
+        check(
+            os.readlink(
+                os.path.join(directory, "link.txt")
+            ) == "a.txt",
+            "link target changed",
+        )
+
+    def chooser_resize_and_cancel():
+        name = "chooser-resize-and-cancel"
+        directory = chooser_fixture(name)
+
+        def shrink(session):
+            session.boundary(
+                "hide chooser at unfit geometry"
+            )
+
+            session.resize(1, 3)
+            session.drain(ESCAPE_PAUSE)
+
+            check(
+                session.process.poll() is None,
+                "chooser resize terminated process",
+            )
+
+        def recover(session):
+            session.boundary(
+                "restore chooser geometry"
+            )
+
+            session.resize(32, 100)
+
+            session.wait(
+                lambda rows: (
+                    chooser_at(
+                        rows, "Open file", "examples"
+                    )
+                    and chooser_name_is(
+                        rows, "Open file", "sample.txt"
+                    )
+                ),
+                "same directory and Name recovered",
+                mode="redraw",
+            )
+
+        steps = [
+            desktop_ready("a.txt"),
+
+            command("open"),
+            expect_chooser("Open file", "/"),
+
+            text("examples/"),
+            keys("enter"),
+
+            expect_chooser(
+                "Open file", "examples"
+            ),
+
+            text("sample.txt"),
+
+            shrink,
+
+            # Hidden input must neither accept nor
+            # activate the background document.
+            keys("enter"),
+
+            recover,
+
+            chooser_click_button(
+                "Open file", "Cancel"
+            ),
+
+            expect(rb"Cancelled"),
+
+            lambda session: check(
+                active_tab(
+                    session.frame(), "a.txt"
+                ),
+                "cancel did not retain active document",
+            ),
+
+            QUIT,
+        ]
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + [
+                "Main", "a.txt",
+            ],
+            steps,
+            rows=32,
+            columns=100,
+        )
+
+        ended(result)
+        verify_chooser_fixture(directory)
+
     def link(d):
         os.symlink("target.txt", os.path.join(d, "link.txt"))
         return "link.txt"
@@ -2369,6 +3714,13 @@ def scenarios(h):
         ("39-window-mouse-gestures", window_mouse_gestures),
         ("40-editor-scroll-and-selection", editor_scroll_and_selection),
         ("41-inactive-tab-close", inactive_tab_close),
+        ("42-chooser-keyboard", chooser_keyboard),
+        ("43-chooser-mouse-navigation", chooser_mouse_navigation),
+        ("44-chooser-unicode-save-as", chooser_unicode_save_as),
+        ("45-chooser-invalid-navigation", chooser_invalid_navigation),
+        ("46-chooser-reject-link", chooser_reject_link),
+        ("47-chooser-resize-and-cancel", chooser_resize_and_cancel),
+        ("48-chooser-desktop-home", lambda: chooser_keyboard("desktop")),
     ]
 
 
@@ -2389,7 +3741,13 @@ def main():
     harness = Harness(options)
     if harness.keys.problem:
         print("terminal configuration unavailable: " + harness.keys.problem, flush=True)
-    for name, body in scenarios(harness):
+    scenario_plan = scenarios(harness)
+    identifiers = [name for name, _ in scenario_plan]
+
+    if len(identifiers) != len(set(identifiers)):
+        raise ValueError("Duplicate PTY scenario identifiers")
+
+    for name, body in scenario_plan:
         if not selected(name, options.only):
             harness.results.append((name, SKIPPED, "not selected"))
             print("%-8s %s not selected" % (SKIPPED, name))

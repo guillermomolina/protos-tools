@@ -11,7 +11,10 @@ cp applications/editor/examples/{hello,unicode}.protos results/local/desktop-exa
 bin/pedit results/local/desktop-example/hello.protos
 ```
 
-Choose File / Open... and enter `unicode.protos`. Both tabs remain open.
+Choose File / Open... and enter `unicode.protos` in the focused Name
+field, or select it in Files and activate it. Both tabs remain open.
+The active tab has a distinct color rendition; `* ` means modified,
+not active.
 Use Window / Next or Previous, or F6 with desktop keys. Open `hello.protos`
 again: its existing tab activates rather than creating a duplicate.
 
@@ -20,7 +23,8 @@ Choose View / Vertical tabs. Drag the separator left or right and release
 with Escape. Switch to horizontal tabs and back; the confirmed width remains.
 
 Choose Window / Tile vertically, Tile horizontally, Tile grid and Cascade.
-Drag a title to move a window and its bottom-right corner to resize it. The
+Drag a title to move a window and its visible bottom-right resize grip
+to resize it. The
 keyboard alternatives are Window / Move with arrows and Resize with arrows;
 Enter confirms, Escape cancels. Maximize then Restore returns to the retained
 arrangement. Select View / Horizontal tabs to return to tabs.

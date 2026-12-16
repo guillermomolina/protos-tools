@@ -116,15 +116,30 @@ tests: Array(
         Assertions.require(app.session.editor.text() == "")
         Assertions.require(Document.kind(app.session) == "untitled")
     }),
-    Test("Save on an untitled document continues with a Save As prompt", () => {
+    Test("Save on an untitled document continues with a Save As chooser", () => {
         screen: Support.screen(24, 80)
-        app: Support.app(holding("unsaved"), fs: Support.fsToken, entropy: Support.entropyToken)
+        session: holding("unsaved")
+        io: Support.io(Array(), Array())
+
+        app: Support.app(session, io: io,
+            fs: Support.fsToken, entropy: Support.entropyToken)
+
         ui: Desktop.create(screen, app)
         command(screen, app, ui, "quit")
         chooseModal(screen, app, ui, "save")
-        Assertions.require((ui.modal !== null) && ui.modal.hasSlot("editor"))
+
+        Assertions.require(ui.modal !== null)
+        Assertions.require(ui.modal.hasSlot("chooser"))
+        Assertions.require(ui.modal.chooser.role() == "fileChooser")
+        Assertions.require(ui.modal.session === session)
         Assertions.require(ui.modal.action == "saveAs")
         Assertions.require(ui.modal.data == "quit")
+        Assertions.require(ui.modal.chooser.parts().name.text() == "")
+        Assertions.require(ui.modal.chooser.snapshot().entries.size() == 0)
+        Assertions.require(io.directoryCalls.size() == 1)
+        Assertions.require(io.calls.size() == 0)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
         Assertions.require(app.running)
     }),
     Test("without Save the dirty confirmation offers only Cancel and Discard", () => {

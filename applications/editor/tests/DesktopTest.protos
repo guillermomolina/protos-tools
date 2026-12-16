@@ -65,6 +65,27 @@ tests: Array(
         Assertions.require(screen.presents == 0)
     }),
 
+    Test("TOOL021 menus use nine public nonselectable separators", () => {
+        screen: Support.screen(32, 100)
+        app: Support.app(Document.empty(null))
+        ui: Desktop.create(screen, app)
+
+        count: 0
+        for(menu in ui.menu.menus()) {
+            for(item in menu.items()) {
+                if(item.role() == "separator") {
+                    Assertions.require(item.orientation() ==
+                        "horizontal")
+                    count = count + 1
+                }
+            }
+        }
+
+        Assertions.require(count == 9)
+        Assertions.require(itemFor(ui, "open").key() == "f3")
+        Assertions.require(itemFor(ui, "save").key() == "f2")
+    }),
+
     Test("TOOL020 registers one actual Window and EditorView per document", () => {
         screen: Support.screen(24, 80)
         first: opened("one.txt", "one")

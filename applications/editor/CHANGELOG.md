@@ -2,6 +2,50 @@
 
 All notable changes to the ProtosEdit are recorded here.
 
+## 0.3.0 - 2026-12-16
+
+Reusable terminal widget adoption (TOOL021).
+
+### Added
+
+- Public FileChooser overlays for Open and Save As, with Files ListBox,
+  Unicode Name TextBox, parent navigation and exact Path intents.
+- Explicit bounded directory observations outside the desktop guard,
+  with retained location on failed navigation.
+- Horizontal menu separators and integrated modern terminal presentation.
+- Shared titled overlays, window controls, status and scrollbar geometry.
+- Seven new Native PTY scenarios for keyboard and mouse file selection,
+  Unicode publication, invalid paths, symbolic links, resize and cancellation.
+- Physical-cell terminal observation, including rendition changes and
+  wide Unicode glyph continuation custody.
+- Updated documentation, FileChooser tutorial and runnable source fixture.
+
+### Validation
+
+- Native Protos 0.4.297-SNAPSHOT.
+- 133/133 focal application cases; final logical test stage passed.
+- 61/61 observer cases.
+- 46/48 full Native PTY scenarios, with no skipped scenarios.
+- All seven new FileChooser scenarios and real Wayland clipboard passed.
+- Controlled existing-destination reproduction preserved all three
+  fixture checksums.
+- Maintainer Konsole acceptance with documented follow-up limitations.
+
+### Known limitations
+
+- PERF081 remains unresolved. Scenarios 29 and 30 still time out before
+  initial readiness with single-line 1 MiB documents. Failure evidence
+  includes unsuccessful terminal restoration.
+- Full make check-all did not pass. The owner explicitly approved
+  independent functional delivery despite those two known failures.
+  No scenario or deadline was removed or relaxed.
+- FileChooser location presentation, collision feedback, double-click
+  activation, disabled menu mnemonics, unified editing caret,
+  insert/overwrite mode, resize feedback and richer single-line editing
+  remain follow-up design work in D303.
+- Exclusive Save As publication remains unchanged; no overwrite was
+  observed in the controlled existing-destination reproduction.
+
 ## 0.2.0 - 2026-12-15
 
 Multi-document desktop delivery (TOOL020).

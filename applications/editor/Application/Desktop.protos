@@ -36,11 +36,12 @@ Label: UI.Label
 Button: UI.Button
 Column: UI.Column
 Row: UI.Row
-Panel: UI.Panel
 Window: UI.Window
 MenuBar: UI.MenuBar
 Menu: UI.Menu
 MenuItem: UI.MenuItem
+Separator: UI.Separator
+FileChooser: UI.FileChooser
 Editor: Models.Editor
 EditorView: Models.EditorView
 
@@ -184,9 +185,11 @@ menuBar: (ui, app) => MenuBar(Array(
     Menu("File", Array(
         item(ui, app, "New", "new", mnemonic: "n"),
         item(ui, app, "Open...", "open", mnemonic: "o", key: "f3"),
+        Separator(),
         item(ui, app, "Save", "save", mnemonic: "s", key: "f2"),
         item(ui, app, "Save As...", "saveAs", mnemonic: "a"),
         item(ui, app, "Reload", "reload", mnemonic: "r"),
+        Separator(),
         item(ui, app, "Close", "close", mnemonic: "c"),
         item(ui, app, "Quit", "quit", mnemonic: "q")
     ), mnemonic: "f"),
@@ -194,10 +197,12 @@ menuBar: (ui, app) => MenuBar(Array(
     Menu("Edit", Array(
         item(ui, app, "Undo", "undo", mnemonic: "u"),
         item(ui, app, "Redo", "redo", mnemonic: "r"),
+        Separator(),
         item(ui, app, "Toggle mark", "mark", mnemonic: "m"),
         item(ui, app, "Copy", "copy", mnemonic: "c"),
         item(ui, app, "Cut", "cut", mnemonic: "t"),
         item(ui, app, "Paste", "paste", mnemonic: "p"),
+        Separator(),
         item(ui, app, "System Copy", "systemCopy"),
         item(ui, app, "System Paste", "systemPaste")
     ), mnemonic: "e"),
@@ -206,6 +211,7 @@ menuBar: (ui, app) => MenuBar(Array(
         item(ui, app, "Find...", "find", mnemonic: "f"),
         item(ui, app, "Find next", "findNext", mnemonic: "n"),
         item(ui, app, "Replace...", "replace", mnemonic: "r"),
+        Separator(),
         item(ui, app, "Go to line...", "gotoLine", mnemonic: "g")
     ), mnemonic: "s"),
 
@@ -213,6 +219,7 @@ menuBar: (ui, app) => MenuBar(Array(
         item(ui, app, "Horizontal tabs", "horizontal", mnemonic: "h"),
         item(ui, app, "Vertical tabs", "vertical", mnemonic: "v"),
         item(ui, app, "Resize sidebar", "sidebar", mnemonic: "r"),
+        Separator(),
         item(ui, app, "Scroll vertically", "scrollV"),
         item(ui, app, "Scroll horizontally", "scrollH"),
         item(ui, app, "Return to editing", "edit")
@@ -222,12 +229,15 @@ menuBar: (ui, app) => MenuBar(Array(
         item(ui, app, "Next", "next", mnemonic: "n"),
         item(ui, app, "Previous", "previous", mnemonic: "p"),
         item(ui, app, "Windows", "windows", mnemonic: "w"),
+        Separator(),
         item(ui, app, "Tile horizontally", "tileHorizontal"),
         item(ui, app, "Tile vertically", "tileVertical"),
         item(ui, app, "Tile grid", "tileGrid"),
         item(ui, app, "Cascade", "cascade", mnemonic: "c"),
+        Separator(),
         item(ui, app, "Maximize", "maximize"),
         item(ui, app, "Restore", "restore"),
+        Separator(),
         item(ui, app, "Move with arrows", "move"),
         item(ui, app, "Resize with arrows", "resize")
     ), mnemonic: "w"),
@@ -590,16 +600,46 @@ prompt: (ui, session, title, action, initial: "", data: null) => {
     view: EditorView(editor, admitInsertion: (text) =>
         !multiline(text) && Document.admits(editor, text))
 
-    body: Panel(title, Column(Array(
+    body: Column(Array(
         Label("Enter confirms; Escape cancels"),
         view
-    )))
+    ))
 
     ui.desktop.setOverlay(body,
         accept: () => request(ui, "answer", session, data: record),
-        cancel: () => request(ui, "cancel", session, data: record))
+        cancel: () => request(ui, "cancel", session, data: record),
+        title: title)
 
     ui.modal = record
+    record
+}
+
+/// Installs the public compound chooser. Its callbacks only record
+/// the exact modal and intent; they never perform filesystem operations.
+fileChooser: (ui, session, mode, directory, observation,
+             initial: "", data: null) => {
+    record: null
+
+    chooser: FileChooser(mode, directory, observation.entries,
+        (intent) => request(ui, "fileIntent", session,
+            data: {
+                modal: record
+                intent: intent
+            }.freeze()),
+        () => request(ui, "cancel", session, data: record),
+        name: initial)
+
+    record = {
+        session: session
+        action: mode
+        data: data
+        chooser: chooser
+    }.freeze()
+
+    chooser.setMessage(observation.message)
+    ui.desktop.setOverlay(chooser)
+    ui.modal = record
+
     record
 }
 
@@ -622,8 +662,9 @@ confirmation: (ui, session, title, lines, choices, data: null) => {
         Arrays.map(lines, (line) => Label(line)),
         Row(buttons))
 
-    ui.desktop.setOverlay(Panel(title, Column(body)),
-        cancel: () => request(ui, "cancel", session, data: record))
+    ui.desktop.setOverlay(Column(body),
+        cancel: () => request(ui, "cancel", session, data: record),
+        title: title)
 
     ui.modal = record
     record
