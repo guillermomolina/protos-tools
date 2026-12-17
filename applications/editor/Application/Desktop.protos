@@ -42,7 +42,7 @@ Menu: UI.Menu
 MenuItem: UI.MenuItem
 Separator: UI.Separator
 FileChooser: UI.FileChooser
-Editor: Models.Editor
+TextBox: UI.TextBox
 EditorView: Models.EditorView
 
 // ---- Application captions ----------------------------------------------
@@ -313,10 +313,11 @@ sessionFor: (ui, window) => {
     found
 }
 
-/// Callback invoked by the canonical editor insertion implementation.
-/// Report a refusal without editing, catching or retrying the operation.
-admit: (session, editor, text) => {
-    allowed: Document.admits(editor, text)
+/// Callback invoked by the canonical rich editing implementation with the
+/// prospective frozen { start; end; text } edit. Report a refusal without
+/// editing, selecting, catching or retrying the operation.
+admit: (session, editor, edit) => {
+    allowed: Document.admitsRange(editor, edit.start, edit.end, edit.text)
     if(!allowed) {
         Document.report(session, Commands.limitRefusal)
     }
@@ -327,7 +328,8 @@ attach: (screen, ui, session, serial) => {
     editor: session.editor
     rawTitle: titleText(session, serial)
     view: EditorView(editor,
-        admitInsertion: (text) => admit(session, editor, text))
+        editing: true,
+        admitEdit: (edit) => admit(session, editor, edit))
     window: Window(caption(screen, rawTitle), view,
         close: () => request(ui, "close", session))
 
@@ -423,6 +425,8 @@ sync: (screen, ui, app) => {
 // ---- Borrowed desktop lifecycle ----------------------------------------
 
 /// Constructs one desktop over the application's already owned Screen.
+/// The caret preference and the 400 ms double-click interval are
+/// presentation choices; Insert/Overwrite modes belong to the desktop.
 create: (screen, app) => {
     ui: {
         desktop: null
@@ -443,29 +447,33 @@ create: (screen, app) => {
         menuBar: ui.menu,
         status: ui.status,
         appearance: "modern",
-        extendedColors: true)
+        extendedColors: true,
+        caret: app.caret,
+        doubleClickMs: 400)
 
     sync(screen, ui, app)
     ui
 }
 
 /// The application owns clear, draw and present explicitly.
-/// The desktop alone decides the effective layout and interactive targets.
+/// The desktop alone decides the effective layout, interactive targets and
+/// the managed cursor descriptor, published once with the frame.
 frame: (screen, app, ui) => {
     sync(screen, ui, app)
     size: screen.size()
     screen.clear()
     drawn: ui.desktop.draw(0, 0, size.rows, size.columns)
-    screen.present()
+    screen.present(cursor: ui.desktop.caret())
     drawn
 }
 
-/// Delivers an actual Screen event once to the public desktop.
+/// Delivers an actual Screen event once to the public desktop, with the
+/// caller's monotonic sample (or null) unchanged.
 /// Reconciles application activation only after the guard is released.
 /// Answers the exact deferred request, if any.
-dispatch: (app, ui, event) => {
+dispatch: (app, ui, event, observedAt: null) => {
     (ui.pending === null).ifFalse(() => Error().signal())
-    ui.desktop.handle(event)
+    ui.desktop.handle(event, observedAt: observedAt)
 
     window: ui.desktop.active()
     if(window !== null) {
@@ -582,42 +590,94 @@ multiline: (text) => {
     found
 }
 
-/// Opens a temporary editor, whose model and history never belong to any
-/// document. Enter and Escape are owned by the public overlay.
-prompt: (ui, session, title, action, initial: "", data: null) => {
+/// The application input policy of a single-line prompt, checked when the
+/// value is confirmed: answers null or a diagnostic. The field itself
+/// accepts raw Strings; a refused value is kept for correction.
+inputProblem: (text) => {
+    problem: null
+    if(multiline(text)) {
+        problem = "Not accepted: the value must be a single line"
+    } else {
+        if((text.size() * 4) > Document.limit) {
+            if(Document.encode(text).size() > Document.limit) {
+                problem = "Not accepted: the value exceeds 1 MiB"
+            }
+        }
+    }
+    problem
+}
+
+/// Opens a single-line rich TextBox owned by the public overlay. Its text,
+/// selection and editing history never belong to any document. `history`
+/// is null or the caller-owned committed history, snapshotted by the field.
+/// `confirm` captions the default action, which Enter in a field also
+/// requests; Escape and the Cancel button cancel. With `replacement`, a
+/// second "Replace with" field and a "Replace All" button are added; that
+/// button requests "answerAll". Buttons only record the exact record.
+/// `label` is null or the first field's caption, otherwise the title.
+prompt: (ui, session, title, action, confirm: "OK", initial: "",
+         data: null, history: null, replacement: false, label: null) => {
     start: initial
     if(multiline(start)) { start = "" }
-    editor: Editor(start)
-    editor.select(start.size(), start.size())
+    caption: title
+    if(label !== null) { caption = label }
+    field: TextBox(caption,
+        text: start,
+        editing: true,
+        history: history)
+    field.select(start.size(), start.size())
+    second: null
+    if(replacement) { second = TextBox("Replace with", editing: true) }
+    hint: Label("")
 
-    record: {
+    record: null
+    requested: (kind) => () => request(ui, kind, session, data: record)
+
+    buttons: Array(Button(confirm, requested("answer")))
+    if(replacement) {
+        buttons = Arrays.append(buttons,
+            Button("Replace All", requested("answerAll")))
+    }
+    buttons = Arrays.append(buttons, Button("Cancel", requested("cancel")))
+
+    record = {
         session: session
         action: action
         data: data
-        editor: editor
+        field: field
+        replacement: second
+        hint: hint
     }.freeze()
 
-    view: EditorView(editor, admitInsertion: (text) =>
-        !multiline(text) && Document.admits(editor, text))
+    children: Array(field)
+    if(second !== null) { children = Arrays.append(children, second) }
+    if((history !== null) && (history.size() > 0)) {
+        children = Arrays.append(children, Label("Down opens search history"))
+    }
+    children = Arrays.append(children, hint)
+    children = Arrays.append(children, Row(buttons))
 
-    body: Column(Array(
-        Label("Enter confirms; Escape cancels"),
-        view
-    ))
-
-    ui.desktop.setOverlay(body,
-        accept: () => request(ui, "answer", session, data: record),
-        cancel: () => request(ui, "cancel", session, data: record),
+    ui.desktop.setOverlay(Column(children),
+        accept: requested("answer"),
+        cancel: requested("cancel"),
         title: title)
 
     ui.modal = record
     record
 }
 
+/// Reports a refused prompt value in the prompt's own hint, keeping the
+/// overlay, the field and its exact text for correction.
+refusePrompt: (screen, record, problem) => {
+    record.hint.setText(caption(screen, problem))
+    null
+}
+
 /// Installs the public compound chooser. Its callbacks only record
 /// the exact modal and intent; they never perform filesystem operations.
+/// `location` is null or display-only metadata that grants nothing.
 fileChooser: (ui, session, mode, directory, observation,
-             initial: "", data: null) => {
+             initial: "", data: null, location: null) => {
     record: null
 
     chooser: FileChooser(mode, directory, observation.entries,
@@ -627,7 +687,9 @@ fileChooser: (ui, session, mode, directory, observation,
                 intent: intent
             }.freeze()),
         () => request(ui, "cancel", session, data: record),
-        name: initial)
+        name: initial,
+        location: location,
+        editing: true)
 
     record = {
         session: session

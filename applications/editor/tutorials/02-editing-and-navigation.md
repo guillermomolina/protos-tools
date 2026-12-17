@@ -20,6 +20,16 @@ Arrows, **Home**, **End**, **Page Up** and **Page Down** move the caret one
 grapheme at a time: `é` written as `e` + U+0301, `日` and `😀` are each one
 step. Long lines scroll horizontally; line numbers appear when they fit.
 
+## Insert and Overwrite
+
+Press **Insert** (when the terminal reports it) to switch the active
+document to Overwrite: the status shows `OVR` and the caret becomes a block.
+Typing now replaces the grapheme under the caret: `é` written as `e` +
+U+0301 is replaced as one character. A line ending is never overwritten, a
+selection is always replaced as a whole, and Enter, Tab and Paste still
+insert. Each document keeps its own mode when you switch documents. Press
+Insert again to return to `INS`.
+
 ## Selecting with the mark
 
 Choose Edit / **Toggle mark**. The footer shows `MARK ON`. Move with the
@@ -51,9 +61,20 @@ match the `e` of the combining sequence `e` + U+0301.
 If nothing matches, `Not found: the selection is unchanged` appears and the
 selection stays where it was.
 
-Search / **Replace...** asks for the text to find, selects the next match and
-then asks for the replacement. Enter replaces only that match, as one
-undoable edit; an empty replacement deletes it. There is no Replace All.
+Search / **Replace...** opens one dialog with **Find** and **Replace with**
+fields and **Replace**, **Replace All** and **Cancel** buttons. Type the
+text to find, press Tab, type the replacement.
+
+- **Replace** (or Enter in a field) finds the next match after the
+  selection, wrapping once, and replaces only that match.
+- **Replace All** replaces every non-overlapping match in the whole
+  document, with the same literal, case-sensitive, grapheme-boundary
+  rules, as one edit: a single Undo restores them all.
+- **Cancel** or Escape closes the dialog without changing the document.
+
+An empty replacement deletes the matches. If the result would exceed
+1 MiB nothing is changed. An empty Find field is refused in the dialog
+so you can correct it.
 
 ## Go to line
 
@@ -78,9 +99,24 @@ caret movement reveals the caret again. Each document retains its viewport.
 
 ## Prompts
 
-Find, Replace and Go to line use independent Unicode editor prompts
-with their own history. Enter confirms, Escape cancels without changing
-the document. Open and Save As instead use the public FileChooser with
+Find, Replace and Go to line use rich single-line fields with their own
+selection, Undo and Redo, independent of the document. While a prompt is
+open its field owns the caret; the document behind it shows none. Single-line fields
+show Insert/Overwrite only through the caret shape, never as `INS`/`OVR`.
+Each dialog has real buttons: Find and Cancel, Go To and Cancel, or
+Replace, Replace All and Cancel. Enter activates the default action (or
+the focused button), Escape cancels without changing the document, and
+Tab and Shift+Tab move between fields and buttons. A value with
+a line break, or larger than 1 MiB, is refused when you confirm it and stays
+in the field so you can correct it.
+
+Find and Replace remember the searches you confirmed in this document
+(at most 128, 4 MiB in total; never saved and not shared with other
+documents). In the field press **Down** to open the history, choose an
+entry and press **Enter** to recall it into the field without confirming;
+press Enter again to search. **Escape** closes the history without changing
+the field; **Tab** closes it and moves on. Cancelled searches, replacement
+texts and line numbers are not remembered. Open and Save As instead use the public FileChooser with
 its grapheme-aware Name TextBox and Files ListBox.
 
 Typing in a prompt, chooser or menu never edits the background document.

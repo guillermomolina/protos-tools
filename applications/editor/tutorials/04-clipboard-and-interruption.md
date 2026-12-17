@@ -63,7 +63,14 @@ The Editor promises this behavior only when the launcher was started with
 ## Restoration
 
 On every ordinary exit (Quit, an error, interruption) the Clipboard is closed
-first, then the terminal is closed and that close is observed. A failure to
+first, then the terminal is closed and that close is observed. The Screen
+also restores the cursor shape and visibility it managed; the Editor never
+writes cursor sequences itself.
+
+The `bin/pedit` launcher additionally grants Timing (`--allow-timing`, before
+Main) only for chooser double clicks; Timing grants nothing else, and its
+absence only turns double clicks into single clicks. The existing Wayland
+clipboard policy is unchanged. A failure to
 close the Clipboard does not prevent restoring the terminal.
 
 Forced termination (`kill -KILL`) cannot restore anything. If it happens,

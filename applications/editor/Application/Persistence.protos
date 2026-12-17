@@ -122,6 +122,43 @@ pathText: (path) => {
     text
 }
 
+/// The display location of the portable `directory` under the caller-
+/// asserted absolute `root`, or null when the root is unknown or the
+/// location cannot be represented honestly: a component that is not a
+/// Linux child name, or a result over the 1 MiB location bound. Raw names
+/// are kept exactly. This performs no filesystem operation and the result
+/// is never used for opening, listing, publishing or authorization.
+displayLocation: (root, directory) => {
+    location: null
+    if(root !== null) {
+        parts: Array(root)
+        separate: root[root.size() - 1] != "/"
+        valid: true
+        for(component in Paths.components(directory)) {
+            if((component.size() == 0) || (component == ".") ||
+               (component == "..")) {
+                valid = false
+            }
+            index: 0
+            while(valid && (index < component.size())) {
+                scalar: component[index]
+                if((scalar == "/") || (scalar == "\u{0}")) { valid = false }
+                index = index + 1
+            }
+            if(separate) { parts = Arrays.append(parts, "/") }
+            parts = Arrays.append(parts, component)
+            separate = true
+        }
+        if(valid) {
+            text: "".concat(...parts)
+            if(Encoding.UTF8.encode(text).size() <= 1048576) {
+                location = text
+            }
+        }
+    }
+    location
+}
+
 /// Opens `path`. Answers { session; problem; error }: a complete new session
 /// (never sharing state with the current one), or a diagnostic with the
 /// exact Error when one was signalled (null for an application refusal such
@@ -315,10 +352,10 @@ save: (io, session, fs, entropy, target, exclusive) => {
                     if(finding == "different") {
                         result.conflict = true
                         if(exclusive) {
-                            result.problem = "Not saved: " + pathText(target) + " exists (observed after the attempt)"
+                            result.problem = "Not saved: " + pathText(target) + " already exists"
                         } else {
                             session.conflict = true
-                            result.problem = "Not saved: " + pathText(target) + " differs on disk (observed after the attempt)"
+                            result.problem = "Not saved: " + pathText(target) + " changed on disk"
                         }
                     }
                 }

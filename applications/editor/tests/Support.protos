@@ -226,8 +226,9 @@ unsupported: "\u{e000}\u{0}\t\n\r\u{1b}\u{7f}"
 
 /// A Screen double implementing the public Screen surface used by the
 /// Editor and the public presentations: size, textWidth, put, clear,
-/// present(forceRedraw:), nextEvent and close. It records puts and
-/// presents, counts and rejects writes outside its bounds, and fails on
+/// present(forceRedraw:, cursor:), nextEvent and close. It records puts,
+/// presents and the exact managed cursor descriptor of each presentation
+/// (it renders no cursor itself), counts and rejects writes outside its bounds, and fails on
 /// demand (`failPut`, `failWidth`, `failClose`).
 screen: (rows, columns) => {
     state: null
@@ -236,6 +237,8 @@ screen: (rows, columns) => {
         columns: columns
         puts: Array()
         presents: 0
+        cursor: null
+        cursors: Array()
         clears: 0
         outside: 0
         failPut: false
@@ -277,11 +280,13 @@ screen: (rows, columns) => {
             measured: state.textWidth(text, allowUnsupported: true)
             if(measured === null) { measured = text.size() }
             if((column + measured) > state.columns) { state.outside = state.outside + 1 }
-            state.puts = Arrays.append(state.puts, { row: row; column: column; text: text; reverse: reverse; foreground: foreground }.freeze())
+            state.puts = Arrays.append(state.puts, { row: row; column: column; text: text; reverse: reverse; foreground: foreground; background: background }.freeze())
             null
         }
-        present: (forceRedraw: false) => {
+        present: (forceRedraw: false, cursor: null) => {
             state.presents = state.presents + 1
+            state.cursor = cursor
+            state.cursors = Arrays.append(state.cursors, cursor)
             null
         }
         nextEvent: (timeout) => {
@@ -325,6 +330,177 @@ key: (name) => { { kind: "key"; key: name }.freeze() }
 text: (scalar) => { { kind: "text"; text: scalar }.freeze() }
 resize: (rows, columns) => { { kind: "resize"; rows: rows; columns: columns }.freeze() }
 
+/// Public Screen mouse events (zero-based cell coordinates, exactly eight
+/// own slots). No held button, click count or gesture state is inferred.
+mouse: (action, row, column, button: "left",
+        shift: false, alt: false, ctrl: false) => {
+    {
+        kind: "mouse"
+        action: action
+        row: row
+        column: column
+        button: button
+        shift: shift
+        alt: alt
+        ctrl: ctrl
+    }.freeze()
+}
+
+press: (row, column, button: "left", shift: false) =>
+    mouse("press", row, column,
+        button: button, shift: shift)
+
+release: (row, column, button: "left") =>
+    mouse("release", row, column, button: button)
+
+drag: (row, column, button: "left") =>
+    mouse("drag", row, column, button: button)
+
+wheelUp: (row, column) =>
+    mouse("scrollUp", row, column, button: null)
+
+wheelDown: (row, column) =>
+    mouse("scrollDown", row, column, button: null)
+
+/// Replays the recorded puts of one row for ASCII witnesses.
+/// Later puts replace earlier cells. Non-ASCII cells are opaque:
+/// this helper is not a Unicode terminal emulator.
+asciiRow: (screen, row, puts: null) => {
+    writes: puts
+    if(writes === null) { writes = screen.puts }
+
+    cells: Array()
+    column: 0
+    while(column < screen.columns) {
+        cells = Arrays.append(cells, null)
+        column = column + 1
+    }
+
+    for(put in writes) {
+        if(put.row == row) {
+            column = put.column
+            index: 0
+            while(index < put.text.size()) {
+                scalar: put.text[index]
+                width: screen.textWidth(
+                    scalar, allowUnsupported: true)
+                if(width === null) { width = 1 }
+
+                if(width == 0) {
+                    if((column > 0) &&
+                       (column <= cells.size())) {
+                        cells.atPut(column - 1, null)
+                    }
+                } else {
+                    offset: 0
+                    while(offset < width) {
+                        position: column + offset
+                        if((position >= 0) &&
+                           (position < cells.size())) {
+                            value: null
+                            if((width == 1) &&
+                               (Encoding.UTF8.encode(scalar).size() == 1)) {
+                                value = scalar
+                            }
+                            cells.atPut(position, value)
+                        }
+                        offset = offset + 1
+                    }
+                    column = column + width
+                }
+                index = index + 1
+            }
+        }
+    }
+
+    cells
+}
+
+/// Whether an ASCII witness begins at the given cell.
+matchesAt: (cells, fragment, column) => {
+    same: (column >= 0) &&
+        ((column + fragment.size()) <= cells.size())
+    index: 0
+    while(same && (index < fragment.size())) {
+        if(cells[column + index] != fragment[index]) {
+            same = false
+        }
+        index = index + 1
+    }
+    same
+}
+
+/// Whether the composed row contains the ASCII witness.
+rowHas: (screen, row, fragment, puts: null) => {
+    cells: asciiRow(screen, row, puts: puts)
+    found: false
+    column: 0
+    while(!found &&
+          ((column + fragment.size()) <= cells.size())) {
+        found = matchesAt(cells, fragment, column)
+        column = column + 1
+    }
+    found
+}
+
+/// Unique visible occurrence of an ASCII fragment after replaying
+/// the Screen writes. Multiple puts may form one occurrence.
+/// Covered text is not considered visible.
+cellOf: (screen, fragment) => {
+    (fragment.size() > 0).ifFalse(() => Error().signal())
+
+    found: null
+    count: 0
+    row: 0
+
+    while(row < screen.rows) {
+        cells: asciiRow(screen, row)
+        column: 0
+        while((column + fragment.size()) <= cells.size()) {
+            if(matchesAt(cells, fragment, column)) {
+                found = {
+                    row: row
+                    column: column
+                }.freeze()
+                count = count + 1
+            }
+            column = column + 1
+        }
+        row = row + 1
+    }
+
+    if(count != 1) { found = null }
+    found
+}
+
+/// Bounded-line ASCII text of exactly `octets` octets: lines of at most
+/// 64 octets ("a" repeated, LF-terminated), the last one unterminated.
+lines: (octets) => {
+    full: octets.div(64)
+    rest: octets.mod(64)
+    line: repeat("a", 63) + "\n"
+    repeat(line, full) + repeat("b", rest)
+}
+
+/// A controlled monotonic Timing double: `monotonicNanoseconds` answers
+/// the planned Integers of `samples` in order and counts its calls.
+timing: (samples) => {
+    state: null
+    state = {
+        samples: samples
+        calls: 0
+        monotonicNanoseconds: () => {
+            value: state.samples[state.calls]
+            state.calls = state.calls + 1
+            value
+        }
+    }
+    state
+}
+
+/// Milliseconds as monotonic nanoseconds.
+millis: (value) => value * 1000000
+
 // ---- Clipboard and application records -----------------------------------
 
 /// A Clipboard double: `selection` is returned by readText (null allowed);
@@ -360,7 +536,8 @@ clipboard: (selection, failure: null, closeFailure: null) => {
 }
 
 /// An app record for Commands and Application tests.
-app: (session, io: null, fs: null, entropy: null, clipboard: null) => {
+app: (session, io: null, fs: null, entropy: null, clipboard: null,
+     timing: null, caret: "barUnderline", locationRoot: null) => {
     {
         documents: Array(session)
         session: session
@@ -371,6 +548,9 @@ app: (session, io: null, fs: null, entropy: null, clipboard: null) => {
         fs: fs
         entropy: entropy
         io: io
+        timing: timing
+        locationRoot: locationRoot
+        caret: caret
         running: true
     }
 }

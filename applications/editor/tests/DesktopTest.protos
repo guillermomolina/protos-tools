@@ -23,6 +23,11 @@ Assertions: import("std:test/assertions")
 Paths: import("std:io/paths")
 Application: import("self:Application")
 Support: import("./Support.protos")
+UI: import("std:ui")
+Terminal: import("std:ui/terminal")
+TextBox: UI.TextBox
+Label: UI.Label
+Column: UI.Column
 
 Document: Application.Document
 Documents: Application.Documents
@@ -98,7 +103,7 @@ tests: Array(
 
         Assertions.require(windows.size() == 2)
         Assertions.require(windows[0].role() == "window")
-        Assertions.require(windows[0].content().role() == "editorView")
+        Assertions.require(windows[0].content().role() == "editableEditorView")
         Assertions.require(windows[0].content().editor() === first.editor)
         Assertions.require(windows[1].content().editor() === second.editor)
         Assertions.require(windows[0].closable())
@@ -235,22 +240,614 @@ tests: Array(
     }),
 
     Test("TOOL020 EditorView admission refuses growth at exact byte limit", () => {
+        // TOOL022: the rich EditorView consults admitEdit with the
+        // prospective range; the application callback never edits. The
+        // exact 1 MiB document uses bounded logical lines.
         screen: Support.screen(24, 80)
-        session: opened("large.txt", Support.repeat("a", Document.limit))
+        session: opened("large.txt", Support.lines(Document.limit))
         app: Support.app(session)
         ui: Desktop.create(screen, app)
-        view: ui.desktop.active().content()
+        Assertions.require(Document.encode(session.editor.text()).size() == Document.limit)
 
+        session.editor.select(1, 1)
         revision: session.editor.revision()
-        Assertions.require(!view.admitInsertion("x"))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("x"))
         Assertions.require(session.status == Commands.limitRefusal)
         Assertions.require(session.editor.revision() == revision)
+        Assertions.require(session.editor.selection().anchor == 1)
+        Assertions.require(session.editor.selection().caret == 1)
         Assertions.require(!Document.dirty(session))
-        Assertions.require(session.editor.text().size() == Document.limit)
+        Assertions.require(Document.encode(session.editor.text()).size() == Document.limit)
 
         session.editor.select(0, 1)
-        Assertions.require(view.admitInsertion("x"))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("x"))
+        Assertions.require(session.editor.text()[0] == "x")
+        Assertions.require(Document.encode(session.editor.text()).size() == Document.limit)
+    }),
+
+    Test("TOOL022 documents use the rich editable EditorView", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        entry: Desktop.entryFor(ui, session)
+        Assertions.require(entry.view.role() == "editableEditorView")
+        Assertions.require(entry.view.editor() === session.editor)
+        Assertions.require(ui.desktop.editMode(entry.view) == "insert")
+    }),
+
+    Test("TOOL022 each frame publishes exactly the desktop caret descriptor", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        frame(screen, app, ui)
+        Assertions.require(screen.presents == 1)
+        Assertions.require(screen.cursors.size() == 1)
+        expected: ui.desktop.caret()
+        cursor: screen.cursor
+        Assertions.require(cursor !== null)
+        Assertions.require(expected !== null)
+        Assertions.require(cursor.row == expected.row)
+        Assertions.require(cursor.column == expected.column)
+        Assertions.require(cursor.style == expected.style)
+    }),
+
+    Test("TOOL022 caret preference reaches the desktop", () => {
+        for(preference in Array("barUnderline", "bar", "blinkingBar")) {
+            screen: Support.screen(24, 80)
+            session: opened("one.txt", "abc")
+            app: Support.app(session, caret: preference)
+            ui: Desktop.create(screen, app)
+            view: Desktop.entryFor(ui, session).view
+
+            frame(screen, app, ui)
+            Assertions.require(screen.presents == 1)
+            Assertions.require(screen.cursors.size() == 1)
+            Assertions.require(screen.cursor.style == preference)
+
+            ui.desktop.setEditMode(view, "overwrite")
+            frame(screen, app, ui)
+            Assertions.require(screen.presents == 2)
+            Assertions.require(screen.cursor.style == "block")
+
+            ui.desktop.setEditMode(view, "insert")
+            frame(screen, app, ui)
+            Assertions.require(screen.presents == 3)
+            Assertions.require(screen.cursors.size() == 3)
+            Assertions.require(screen.cursor.style == preference)
+        }
+    }),
+
+    Test("TOOL022 Overwrite replaces one grapheme and keeps line terminators", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "e\u{301}x\nb")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        view: Desktop.entryFor(ui, session).view
+
+        ui.desktop.setEditMode(view, "overwrite")
+        Assertions.require(ui.desktop.editMode(view) == "overwrite")
+        session.editor.select(0, 0)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("a"))
+        Assertions.require(session.editor.text() == "ax\nb")
+
+        session.editor.select(2, 2)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("z"))
+        Assertions.require(session.editor.text() == "axz\nb")
+
+        // Selection takes precedence over Overwrite.
+        session.editor.select(0, 2)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("q"))
+        Assertions.require(session.editor.text() == "qz\nb")
+
+        Commands.undo(session)
+        Assertions.require(session.editor.text() == "axz\nb")
+        Commands.redo(session)
+        Assertions.require(session.editor.text() == "qz\nb")
+        Assertions.require(!session.hasSlot("mode"))
+    }),
+
+    Test("TOOL022 Overwrite of equal size is admitted at the exact limit", () => {
+        screen: Support.screen(24, 80)
+        session: opened("large.txt", Support.lines(Document.limit))
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        view: Desktop.entryFor(ui, session).view
+        Assertions.require(Document.encode(session.editor.text()).size() == Document.limit)
+
+        ui.desktop.setEditMode(view, "overwrite")
+        session.editor.select(0, 0)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("z"))
+        Assertions.require(session.editor.text()[0] == "z")
+        Assertions.require(Document.encode(session.editor.text()).size() == Document.limit)
+
+        revision: session.editor.revision()
+        caret: session.editor.selection().caret
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("\u{e9}"))
         Assertions.require(session.editor.revision() == revision)
+        Assertions.require(session.editor.selection().caret == caret)
+        Assertions.require(session.status == Commands.limitRefusal)
+        Assertions.require(Document.encode(session.editor.text()).size() == Document.limit)
+    }),
+
+    Test("TOOL022 multiline mode indicator shows INS and OVR", () => {
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "one")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        view: Desktop.entryFor(ui, session).view
+
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "INS"))
+        ui.desktop.setEditMode(view, "overwrite")
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "OVR"))
+    }),
+
+    Test("ASCII witnesses follow composed Screen cells", () => {
+        screen: Support.screen(8, 24)
+
+        screen.put(2, 4, "z")
+        screen.put(2, 5, "q")
+        screen.put(2, 6, "7")
+
+        cell: Support.cellOf(screen, "zq7")
+        Assertions.require(cell !== null)
+        Assertions.require(cell.row == 2)
+        Assertions.require(cell.column == 4)
+
+        screen.put(3, 10, "zq7")
+        Assertions.require(Support.cellOf(screen, "zq7") === null)
+
+        screen.put(3, 10, "   ")
+        cell = Support.cellOf(screen, "zq7")
+        Assertions.require(cell !== null)
+        Assertions.require(cell.row == 2)
+        Assertions.require(cell.column == 4)
+
+        screen.put(2, 12, "I")
+        screen.put(2, 13, "NS")
+        Assertions.require(Support.rowHas(screen, 2, "INS"))
+
+        screen.put(2, 13, "  ")
+        Assertions.require(!Support.rowHas(screen, 2, "INS"))
+
+        screen.put(2, 5, " ")
+        Assertions.require(Support.cellOf(screen, "zq7") === null)
+    }),
+
+    Test("TOOL022 the rich prompt field owns the cursor without an indicator", () => {
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "one")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        frame(screen, app, ui)
+        underlying: screen.puts
+        prompt: Desktop.prompt(ui, session, "Find", "find", initial: "zq7")
+        field: prompt.field
+
+        // The entire prompt value row must be indicator-free.
+        // The baseline excludes the underlying editor indicator.
+        fieldClear: () => {
+            value: Support.cellOf(screen, "zq7")
+            Assertions.require(value !== null)
+
+            // Establish that the underlying editor does not own
+            // a multiline mode indicator on this row.
+            Assertions.require(!Support.rowHas(
+                screen, value.row, "INS", puts: underlying))
+            Assertions.require(!Support.rowHas(
+                screen, value.row, "OVR", puts: underlying))
+
+            !Support.rowHas(screen, value.row, "INS") &&
+                !Support.rowHas(screen, value.row, "OVR")
+        }
+
+        expectCursor: (style) => {
+            frame(screen, app, ui)
+            value: Support.cellOf(screen, "zq7")
+            Assertions.require(value !== null)
+            Assertions.require(screen.cursor !== null)
+            Assertions.require(screen.cursor.row == value.row)
+            Assertions.require(screen.cursor.column == (value.column + 3))
+            Assertions.require(screen.cursor.style == style)
+            Assertions.require(fieldClear())
+            Assertions.require(field.text() == "zq7")
+            Assertions.require(field.selection().anchor == 3)
+            Assertions.require(field.selection().caret == 3)
+            null
+        }
+
+        expectCursor("barUnderline")
+        ui.desktop.setEditMode(field, "overwrite")
+        Assertions.require(ui.desktop.editMode(field) == "overwrite")
+        expectCursor("block")
+        ui.desktop.setEditMode(field, "insert")
+        Assertions.require(ui.desktop.editMode(field) == "insert")
+        expectCursor("barUnderline")
+        Desktop.clearOverlay(ui)
+    }),
+
+    Test("TOOL022 cursor retires under overlay, menu and invalid geometry", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor !== null)
+
+        Desktop.confirmation(ui, session, "Question", Array("Line"),
+            Array({ id: "dismiss"; label: "OK" }.freeze()))
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor === null)
+        Desktop.clearOverlay(ui)
+
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor !== null)
+        Desktop.dispatch(app, ui, Support.key("escape"))
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor === null)
+        Desktop.dispatch(app, ui, Support.key("escape"))
+
+        screen.rows = 1
+        screen.columns = 3
+        Desktop.dispatch(app, ui, Support.resize(1, 3))
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor === null)
+        Assertions.require(screen.presents == screen.cursors.size())
+    }),
+
+    Test("TOOL022 native Insert toggles the document mode", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        view: Desktop.entryFor(ui, session).view
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("insert"))
+        Assertions.require(ui.desktop.editMode(view) == "overwrite")
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor.style == "block")
+        Desktop.dispatch(app, ui, Support.key("insert"))
+        Assertions.require(ui.desktop.editMode(view) == "insert")
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor.style == "barUnderline")
+        Assertions.require(session.editor.text() == "abc")
+    }),
+
+    Test("TOOL022 native Shift keys select complete graphemes and lines", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "e\u{301}x\ncd")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        session.editor.select(0, 0)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftRight"))
+        Assertions.require(session.editor.selection().anchor == 0)
+        Assertions.require(session.editor.selection().caret == 2)
+
+        session.editor.select(3, 3)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftLeft"))
+        Assertions.require(session.editor.selection().anchor == 3)
+        Assertions.require(session.editor.selection().caret == 2)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftLeft"))
+        Assertions.require(session.editor.selection().caret == 0)
+
+        session.editor.select(5, 5)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftHome"))
+        Assertions.require(session.editor.selection().anchor == 5)
+        Assertions.require(session.editor.selection().caret == 4)
+
+        session.editor.select(4, 4)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftEnd"))
+        Assertions.require(session.editor.selection().anchor == 4)
+        Assertions.require(session.editor.selection().caret == 6)
+        Assertions.require(session.editor.text() == "e\u{301}x\ncd")
+    }),
+
+    Test("TOOL022 a Shift selection takes precedence over native Overwrite", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abcd")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        session.editor.select(1, 1)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("insert"))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftRight"))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftRight"))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("Z"))
+        Assertions.require(session.editor.text() == "aZd")
+    }),
+
+    Test("TOOL022 native undo and redo restore the pre-edit selection", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        session.editor.select(1, 1)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftRight"))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("Z"))
+        Assertions.require(session.editor.text() == "aZc")
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("undo"))
+        Assertions.require(session.editor.text() == "abc")
+        Assertions.require(session.editor.selection().anchor == 1)
+        Assertions.require(session.editor.selection().caret == 2)
+        Assertions.require(!Document.dirty(session))
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("redo"))
+        Assertions.require(session.editor.text() == "aZc")
+        Assertions.require(Document.dirty(session))
+    }),
+
+    Test("TOOL022 rich prompt field supports Shift selection and Overwrite", () => {
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "one")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        prompt: Desktop.prompt(ui, session, "Find", "find", initial: "abc")
+        field: prompt.field
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("shiftLeft"))
+        Assertions.require(field.selection().anchor == 3)
+        Assertions.require(field.selection().caret == 2)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("Z"))
+        Assertions.require(field.text() == "abZ")
+
+        field.select(0, 0)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("insert"))
+        frame(screen, app, ui)
+        Assertions.require(screen.cursor.style == "block")
+        Desktop.dispatch(app, ui, Support.text("Q"))
+        Assertions.require(field.text() == "QbZ")
+        Assertions.require(session.editor.text() == "one")
+        Assertions.require(ui.modal === prompt)
+        Desktop.clearOverlay(ui)
+    }),
+
+    Test("TOOL022 pointer press, drag and release edit the rich field selection", () => {
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "one")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        prompt: Desktop.prompt(ui, session, "Find", "find", initial: "abcdef")
+        field: prompt.field
+
+        frame(screen, app, ui)
+        cell: Support.cellOf(screen, "abcdef")
+        Assertions.require(cell !== null)
+        Desktop.dispatch(app, ui, Support.press(cell.row, cell.column + 2))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.release(cell.row, cell.column + 2))
+        Assertions.require(field.selection().anchor == 2)
+        Assertions.require(field.selection().caret == 2)
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.press(cell.row, cell.column + 1))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.drag(cell.row, cell.column + 4))
+        Assertions.require(field.selection().anchor == 1)
+        Assertions.require(field.selection().caret == 4)
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.release(cell.row, cell.column + 4))
+
+        // Release retires capture: a later drag report changes nothing.
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.drag(cell.row, cell.column + 5))
+        Assertions.require(field.selection().anchor == 1)
+        Assertions.require(field.selection().caret == 4)
+        Assertions.require(field.text() == "abcdef")
+        Assertions.require(ui.modal === prompt)
+        Desktop.clearOverlay(ui)
+    }),
+
+    Test("TOOL022 edit modes belong to each document view across activation", () => {
+        screen: Support.screen(24, 80)
+        first: opened("one.txt", "one")
+        app: Support.app(first)
+        Commands.newDocument(app)
+        second: app.session
+        ui: Desktop.create(screen, app)
+        firstView: Desktop.entryFor(ui, first).view
+        secondView: Desktop.entryFor(ui, second).view
+
+        ui.desktop.setEditMode(secondView, "overwrite")
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("f6"))
+        Assertions.require(app.session === first)
+        Assertions.require(ui.desktop.editMode(firstView) == "insert")
+        Assertions.require(ui.desktop.editMode(secondView) == "overwrite")
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.key("f6"))
+        Assertions.require(app.session === second)
+        Assertions.require(Desktop.entryFor(ui, second).view === secondView)
+        Assertions.require(ui.desktop.editMode(secondView) == "overwrite")
+        Assertions.require(!first.hasSlot("mode"))
+        Assertions.require(!second.hasSlot("mode"))
+    }),
+
+    Test("TOOL022 prompt keeps the exact rich TextBox and its raw value", () => {
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        prompt: Desktop.prompt(ui, session, "Find", "find",
+            initial: " a\u{754c} ")
+        field: prompt.field
+        Assertions.require(field.role() == "editableTextBox")
+        Assertions.require(field.text() == " a\u{754c} ")
+        Assertions.require(field.history() === null)
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("z"))
+        Assertions.require(ui.modal.field === field)
+        Assertions.require(field.text() == " a\u{754c} z")
+        Assertions.require(Desktop.inputProblem("a\nb") !== null)
+        Assertions.require(Desktop.inputProblem(" a\u{754c} z") === null)
+        Desktop.clearOverlay(ui)
+    }),
+
+    Test("Public desktop rich TextBox history recalls without acceptance", (environment) => {
+        out: TextWriter(environment.stdout, Encoding.UTF8)
+        out.writeLine("PUBLIC_HISTORY_STEP=screen").value()
+        screen: Support.screen(32, 100)
+        out.writeLine("PUBLIC_HISTORY_STEP=desktop").value()
+        desktop: Terminal.desktopOn(screen, caret: "barUnderline")
+
+        out.writeLine("PUBLIC_HISTORY_STEP=textbox").value()
+        field: TextBox("Query", text: "seed", editing: true,
+            history: Array("older", "newer"))
+
+        out.writeLine("PUBLIC_HISTORY_TEXTBOX_CREATED=YES").value()
+        state: { accepted: 0 }
+
+        out.writeLine("PUBLIC_HISTORY_STEP=overlay").value()
+        desktop.setOverlay(Column(Array(
+            Label("Enter confirms"),
+            Label("Down opens history"),
+            field)),
+            title: "History",
+            accept: () => {
+                state.accepted = state.accepted + 1
+                null
+            })
+
+        draw: () => {
+            screen.clear()
+            desktop.draw(0, 0, 32, 100)
+            screen.present(cursor: desktop.caret())
+            null
+        }
+
+        out.writeLine("PUBLIC_HISTORY_STEP=draw").value()
+        draw()
+        out.writeLine("PUBLIC_HISTORY_STEP=initial_draw_completed").value()
+        Assertions.require(field.text() == "seed")
+        Assertions.require(field.history().size() == 2)
+        Assertions.require(screen.cursor !== null)
+        out.writeLine("PUBLIC_HISTORY_INITIAL=PASS").value()
+
+        out.writeLine("PUBLIC_HISTORY_STEP=open_popup").value()
+        desktop.handle(Support.key("down"))
+        draw()
+
+        visible: Support.cellOf(screen, "newer") !== null
+
+        if(visible) {
+            out.writeLine("PUBLIC_HISTORY_POPUP=VISIBLE").value()
+        } else {
+            out.writeLine("PUBLIC_HISTORY_POPUP=ABSENT").value()
+        }
+
+        desktop.handle(Support.key("enter"))
+
+        out.writeLine("PUBLIC_HISTORY_TEXT=" + field.text()).value()
+
+        if(state.accepted == 0) {
+            out.writeLine("PUBLIC_HISTORY_ACCEPTED=NO").value()
+        } else {
+            out.writeLine("PUBLIC_HISTORY_ACCEPTED=YES").value()
+        }
+
+        Assertions.require(visible)
+        Assertions.require(field.text() == "newer")
+        Assertions.require(state.accepted == 0)
+
+        draw()
+        desktop.handle(Support.key("enter"))
+        Assertions.require(state.accepted == 1)
+    }),
+
+    Test("TOOL022 history popup recalls without accepting the prompt", (environment) => {
+        out: TextWriter(environment.stdout, Encoding.UTF8)
+        out.writeLine("APP_HISTORY_STEP=start").value()
+        screen: Support.screen(32, 100)
+        session: opened("one.txt", "abc")
+        Document.remember(session, "older")
+        Document.remember(session, "newer")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        out.writeLine("APP_HISTORY_STEP=create_prompt").value()
+        prompt: Desktop.prompt(ui, session, "Find", "find",
+            history: session.searches)
+        out.writeLine("APP_HISTORY_STEP=check_history").value()
+        Assertions.require(prompt.field.history().size() == 2)
+
+        frame(screen, app, ui)
+        out.writeLine("APP_HISTORY_STEP=down").value()
+        Assertions.require(Desktop.dispatch(app, ui, Support.key("down")) === null)
+        frame(screen, app, ui)
+        out.writeLine("APP_HISTORY_STEP=first_enter").value()
+        firstEnter: Desktop.dispatch(app, ui, Support.key("enter"))
+
+        if(firstEnter === null) {
+            out.writeLine("APP_HISTORY_FIRST_ENTER=NULL").value()
+        } else {
+            out.writeLine("APP_HISTORY_FIRST_ENTER=" + firstEnter.kind).value()
+        }
+
+        out.writeLine("APP_HISTORY_FIRST_TEXT=" + prompt.field.text()).value()
+
+        Assertions.require(firstEnter === null)
+        Assertions.require(ui.modal === prompt)
+        out.writeLine("APP_HISTORY_STEP=check_recall").value()
+        recalled: prompt.field.text()
+        out.writeLine("APP_HISTORY_TEXT=" + recalled).value()
+        Assertions.require((recalled == "older") || (recalled == "newer"))
+        Assertions.require(session.searches.size() == 2)
+
+        frame(screen, app, ui)
+        out.writeLine("APP_HISTORY_STEP=second_enter").value()
+        pending: Desktop.dispatch(app, ui, Support.key("enter"))
+        Assertions.require(pending !== null)
+        Assertions.require(pending.kind == "answer")
+        Assertions.require(pending.data === prompt)
+        Desktop.clearOverlay(ui)
+    }),
+
+    Test("TOOL022 dispatch forwards an explicit or missing monotonic sample", () => {
+        screen: Support.screen(24, 80)
+        session: opened("one.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("x"),
+            observedAt: Support.millis(1000))
+        frame(screen, app, ui)
+        Desktop.dispatch(app, ui, Support.text("y"))
+        Assertions.require(session.editor.text() == "xyabc")
     }),
 
     Test("TOOL020 layout commands delegate to the same desktop and windows", () => {
@@ -347,7 +944,7 @@ tests: Array(
         ui: Desktop.create(screen, app)
 
         prompt: Desktop.prompt(ui, session, "Find", "find")
-        Assertions.require(prompt.editor !== session.editor)
+        Assertions.require(prompt.field.role() == "editableTextBox")
 
         frame(screen, app, ui)
         Desktop.dispatch(app, ui, Support.text("x"))
@@ -359,7 +956,7 @@ tests: Array(
         Assertions.require(pending.kind == "answer")
         Assertions.require(pending.session === session)
         Assertions.require(pending.data === prompt)
-        Assertions.require(prompt.editor.text() == "x")
+        Assertions.require(prompt.field.text() == "x")
         Assertions.require(session.editor.text() == "abc")
         Assertions.require(ui.modal === prompt)
 
@@ -376,7 +973,7 @@ tests: Array(
         prompt: Desktop.prompt(ui, session, "Find", "find",
             initial: "a\nb")
 
-        Assertions.require(prompt.editor.text() == "")
+        Assertions.require(prompt.field.text() == "")
         Assertions.require(session.editor.text() == "abc")
         Desktop.clearOverlay(ui)
     }),

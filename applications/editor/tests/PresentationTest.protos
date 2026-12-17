@@ -87,6 +87,103 @@ answer: (screen, app, ui, text) => {
     Application.execute(screen, app, ui, Desktop.take(ui))
 }
 
+// A publish double whose receipts follow `plan` in order and whose exact
+// target Paths are recorded in `seen.paths`.
+publishPlan: (plan, seen) => (f, p, e, x, b, m) => {
+    Assertions.require(x === null)
+    seen.paths = Arrays.append(seen.paths, Paths.format(p))
+    receipt: plan[seen.paths.size() - 1]
+    receipt
+}
+
+committedReceipt: () => Support.receipt(Support.resolved(null), true)
+collisionReceipt: () => Support.receipt(Support.failed(IOError {}), false)
+
+// Controlled metadata in which `taken.txt` already exists.
+takenEntries: () => Array(Support.at("taken.txt", Support.regular(3)))
+takenContents: () => Array(Support.at("taken.txt", utf8("old")))
+
+saveAsApp: (session, plan, seen, locationRoot: null) => {
+    io: Support.io(takenEntries(), takenContents(),
+        publish: publishPlan(plan, seen))
+    Support.app(session, io: io, fs: Support.fsToken,
+        entropy: Support.entropyToken, locationRoot: locationRoot)
+}
+
+// ---- Timed chooser activation through the real desktop ----------------
+
+// A controlled root listing with an eligible directory and two regular
+// files, and a nested listing inside `folder`.
+listing: (fs, path) => {
+    result: null
+    if(Paths.format(path) == "folder") {
+        result = Support.resolved(Array(
+            { name: "inner.txt"; kind: "regular" }.freeze()))
+    } else {
+        result = Support.resolved(Array(
+            { name: "folder"; kind: "directory" }.freeze(),
+            { name: "one.txt"; kind: "regular" }.freeze(),
+            { name: "two.txt"; kind: "regular" }.freeze()))
+    }
+    result
+}
+
+// An application with an open chooser drawn once; answers { app; ui; io }.
+timedChooser: (screen) => {
+    io: Support.io(
+        Array(Support.at("two.txt", Support.regular(3))),
+        Array(Support.at("two.txt", utf8("two"))),
+        listDirectory: listing)
+    session: Document.empty(null)
+    app: Support.app(session, io: io, fs: Support.fsToken)
+    ui: Desktop.create(screen, app)
+    command(screen, app, ui, "open")
+    frame(screen, app, ui)
+    fixture: { app: app; ui: ui; io: io; session: session }
+    fixture
+}
+
+// Delivers `text` one scalar per event, each after a fresh frame.
+typed: (screen, app, ui, text) => {
+    index: 0
+    while(index < text.size()) {
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text(text[index]))
+        index = index + 1
+    }
+    null
+}
+
+// A left press and release on `cell`, each with sample `at` (or none),
+// each consumed after a fresh frame; a final frame follows the release.
+clickAt: (screen, fixture, cell, at) => {
+    frame(screen, fixture.app, fixture.ui)
+    Application.dispatch(screen, fixture.app, fixture.ui,
+        Support.press(cell.row, cell.column), observedAt: at)
+    frame(screen, fixture.app, fixture.ui)
+    Application.dispatch(screen, fixture.app, fixture.ui,
+        Support.release(cell.row, cell.column), observedAt: at)
+    frame(screen, fixture.app, fixture.ui)
+    null
+}
+
+// A null poll between two clicks keeps the pair. Null polls never cross
+// the public Application.dispatch boundary (the private event loop does
+// not deliver them), so that assertion belongs to upstream coverage.
+
+// Runs `body`; answers whether it signalled an Error.
+refused: (body) => {
+    signalled: false
+    Error.handle(() => {
+        body()
+        null
+    }, (error) => {
+        signalled = true
+        null
+    })
+    signalled
+}
+
 tests: Array(
     Test("document state distinguishes Clean, New, Saved and Modified", () => {
         Assertions.require(Desktop.state(Document.empty(null)) == "Clean")
@@ -525,6 +622,654 @@ tests: Array(
         Assertions.require(Document.dirty(second))
     }),
 
+    Test("TOOL022 Open starts in the active document directory with an empty Name", () => {
+        screen: Support.screen(32, 100)
+        session: opened("dir/sub/a.txt", "a")
+        io: Support.io(Array(), Array())
+        app: Support.app(session, io: io, fs: Support.fsToken)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "open")
+        chooser: ui.modal.chooser
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "dir/sub")
+        Assertions.require(Paths.format(io.directoryCalls[0]) == "dir/sub")
+        Assertions.require(chooser.parts().name.text() == "")
+        Assertions.require(!chooser.snapshot().hasSlot("location"))
+    }),
+
+    Test("TOOL022 Save As starts in the target directory with its exact name", () => {
+        screen: Support.screen(32, 100)
+        session: opened("dir/sub/ n\u{301}ame .txt", "a")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        chooser: ui.modal.chooser
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "dir/sub")
+        Assertions.require(chooser.parts().name.text() == " n\u{301}ame .txt")
+        Assertions.require(seen.paths.size() == 0)
+    }),
+
+    Test("TOOL022 untitled and documentless choosers start at the root", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("text")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        Assertions.require(Paths.format(ui.modal.chooser.snapshot().directory) == "")
+        Assertions.require(ui.modal.chooser.parts().name.text() == "")
+        Application.execute(screen, app, ui, {
+            kind: "cancel"; session: session; data: ui.modal }.freeze())
+
+        Commands.closeDocument(app, session, discard: true)
+        command(screen, app, ui, "open", target: null)
+        Assertions.require(app.session === null)
+        Assertions.require(Paths.format(ui.modal.chooser.snapshot().directory) == "")
+        Assertions.require(ui.modal.chooser.parts().name.text() == "")
+    }),
+
+    Test("TOOL022 known location metadata follows the observed directory", () => {
+        screen: Support.screen(32, 100)
+        session: opened("dir/a.txt", "a")
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) => Support.resolved(Array(
+                { name: "folder"; kind: "directory" }.freeze())))
+        app: Support.app(session, io: io, fs: Support.fsToken,
+            locationRoot: "/home/u s\u{301}r")
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "open")
+        chooser: ui.modal.chooser
+        Assertions.require(chooser.snapshot().location == "/home/u s\u{301}r/dir")
+
+        chooser.parts().name.setText("folder/")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "dir/folder")
+        Assertions.require(chooser.snapshot().location == "/home/u s\u{301}r/dir/folder")
+    }),
+
+    Test("TOOL022 failed navigation keeps directory, location, Name and snapshot", () => {
+        screen: Support.screen(32, 100)
+        session: Document.empty(null)
+        io: Support.io(Array(), Array(),
+            listDirectory: (fs, path) => {
+                result: Support.resolved(Array())
+                if(Paths.format(path) == "gone") { result = Support.failed(IOError {}) }
+                result
+            })
+        app: Support.app(session, io: io, fs: Support.fsToken, locationRoot: "/")
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "open")
+        chooser: ui.modal.chooser
+        snapshot: chooser.snapshot()
+        Assertions.require(snapshot.location == "/")
+
+        chooser.parts().name.setText("gone/")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+
+        Assertions.require(chooser.snapshot() === snapshot)
+        Assertions.require(chooser.snapshot().location == "/")
+        Assertions.require(chooser.parts().name.text() == "gone/")
+        Assertions.require(chooser.message() !== null)
+    }),
+
+    Test("TOOL022 Save As collision keeps the exact dialog for correction", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("mine")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        modal: ui.modal
+        chooser: modal.chooser
+        parts: chooser.parts()
+        snapshot: chooser.snapshot()
+
+        answer(screen, app, ui, "taken.txt")
+        Assertions.require(ui.modal === modal)
+        Assertions.require(modal.chooser === chooser)
+        Assertions.require(chooser.parts() === parts)
+        Assertions.require(chooser.snapshot() === snapshot)
+        Assertions.require(parts.name.text() == "taken.txt")
+        Assertions.require(chooser.message() !== null)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+        Assertions.require(seen.paths.size() == 1)
+
+        // An explicit corrected retry commits exactly once.
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(ui.modal === null)
+        Assertions.require(seen.paths.size() == 2)
+        Assertions.require(seen.paths[1] == "free.txt")
+        Assertions.require(Paths.format(session.path) == "free.txt")
+        Assertions.require(!Document.dirty(session))
+    }),
+
+    Test("TOOL022 open-document destination collision keeps the dialog", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("mine")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(), seen)
+        other: opened("open.txt", "other")
+        Documents.add(app, other)
+        Documents.activate(app, session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        modal: ui.modal
+        answer(screen, app, ui, "open.txt")
+        Assertions.require(ui.modal === modal)
+        Assertions.require(modal.chooser.parts().name.text() == "open.txt")
+        Assertions.require(modal.chooser.message() !== null)
+        Assertions.require(seen.paths.size() == 0)
+        Assertions.require(session.path === null)
+    }),
+
+    Test("TOOL022 cancelling after a collision keeps the document unsaved", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("mine")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        answer(screen, app, ui, "taken.txt")
+        modal: ui.modal
+        Application.execute(screen, app, ui, {
+            kind: "cancel"; session: session; data: modal }.freeze())
+        Assertions.require(ui.modal === null)
+        Assertions.require(seen.paths.size() == 1)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+    }),
+
+    Test("TOOL022 Quit Save As collision keeps Quit for retry and then quits", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+        quit: ui.quit
+        modal: ui.modal
+
+        answer(screen, app, ui, "taken.txt")
+        Assertions.require(ui.quit === quit)
+        Assertions.require(ui.modal === modal)
+        Assertions.require(app.running)
+
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(seen.paths.size() == 2)
+        Assertions.require(!Document.dirty(session))
+        Assertions.require(!app.running)
+    }),
+
+    Test("TOOL022 Quit Save As cancellation after a collision cancels Quit", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+        answer(screen, app, ui, "taken.txt")
+        Application.execute(screen, app, ui, {
+            kind: "cancel"; session: session; data: ui.modal }.freeze())
+        Assertions.require(ui.quit === null)
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.running)
+        Assertions.require(Document.dirty(session))
+    }),
+
+    Test("TOOL022 Close Save As retries after a collision and then closes", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close")
+        choose(screen, app, ui, "save")
+        Assertions.require(ui.modal.action == "saveAs")
+        Assertions.require(ui.modal.data.after == "close")
+
+        answer(screen, app, ui, "taken.txt")
+        Assertions.require(app.documents.size() == 1)
+        Assertions.require(ui.modal !== null)
+
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(seen.paths.size() == 2)
+        Assertions.require(app.documents.size() == 0)
+    }),
+
+    Test("TOOL022 a retry after the document changed is rejected", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "close")
+        choose(screen, app, ui, "save")
+        answer(screen, app, ui, "taken.txt")
+        Assertions.require(ui.modal !== null)
+
+        session.editor.replaceSelection(" changed")
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(ui.modal === null)
+        Assertions.require(seen.paths.size() == 1)
+        Assertions.require(session.path === null)
+        Assertions.require(app.documents.size() == 1)
+    }),
+
+    Test("TOOL022 a stale chooser snapshot cannot authorize a retry", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("mine")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        chooser: ui.modal.chooser
+        chooser.parts().name.setText("free.txt")
+        chooser.submit()
+        stale: Desktop.take(ui)
+
+        chooser.parts().name.setText("folder/")
+        chooser.submit()
+        Application.execute(screen, app, ui, Desktop.take(ui))
+        Application.execute(screen, app, ui, stale)
+        Assertions.require(seen.paths.size() == 0)
+        Assertions.require(session.path === null)
+    }),
+
+    Test("TOOL022 authority revoked between attempts cancels the retry", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("mine")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        answer(screen, app, ui, "taken.txt")
+        app.entropy = null
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(ui.modal === null)
+        Assertions.require(seen.paths.size() == 1)
+        Assertions.require(session.path === null)
+    }),
+
+    Test("TOOL022 committed publication with cleanup diagnostics retires the chooser", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("mine")
+        seen: { paths: Array() }
+        cleanupError: IOError {}
+        app: saveAsApp(session, Array(Support.receipt(Support.failed(IOError {}),
+            true, cleanupError: cleanupError)), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "saveAs")
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(ui.modal === null)
+        Assertions.require(Paths.format(session.path) == "free.txt")
+        Assertions.require(!Document.dirty(session))
+        Assertions.require(app.shared.cleanups[0].error === cleanupError)
+    }),
+
+    Test("TOOL022 uncommitted cancellation retires the chooser and Quit", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(Support.receipt(Support.cancelled(), false)), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(ui.modal === null)
+        Assertions.require(ui.quit === null)
+        Assertions.require(app.running)
+        Assertions.require(session.path === null)
+        Assertions.require(seen.paths.size() == 1)
+    }),
+
+    Test("TOOL022 only confirmed searches enter the session history", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "abc abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "find")
+        Assertions.require(ui.modal.field.history().size() == 0)
+        ui.modal.field.setText("cancelled")
+        Application.execute(screen, app, ui, {
+            kind: "cancel"; session: session; data: ui.modal }.freeze())
+        Assertions.require(session.searches.size() == 0)
+
+        command(screen, app, ui, "find")
+        ui.modal.field.setText("abc")
+        Application.execute(screen, app, ui, {
+            kind: "answer"; session: session; data: ui.modal }.freeze())
+        Assertions.require(session.searches.size() == 1)
+        Assertions.require(session.searches[0] == "abc")
+        Assertions.require(session.lastQuery == "abc")
+
+        command(screen, app, ui, "replace")
+        Assertions.require(ui.modal.field.history().size() == 1)
+        Assertions.require(ui.modal.replacement.history() === null)
+        ui.modal.field.setText("abc")
+        ui.modal.replacement.setText("xyz")
+        Application.execute(screen, app, ui, {
+            kind: "answer"; session: session; data: ui.modal }.freeze())
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.searches.size() == 2)
+
+        command(screen, app, ui, "gotoLine")
+        Assertions.require(ui.modal.field.history() === null)
+        ui.modal.field.setText("1")
+        Application.execute(screen, app, ui, {
+            kind: "answer"; session: session; data: ui.modal }.freeze())
+        Assertions.require(session.searches.size() == 2)
+        Assertions.require(session.searches[1] == "abc")
+    }),
+
+    Test("TOOL022 refused prompt values never change the document", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "gotoLine")
+        prompt: ui.modal
+        prompt.field.setText("1\n2")
+        revision: session.editor.revision()
+        selection: session.editor.selection()
+        Application.execute(screen, app, ui, {
+            kind: "answer"; session: session; data: prompt }.freeze())
+        Assertions.require(ui.modal === prompt)
+        Assertions.require(session.editor.revision() == revision)
+        Assertions.require(session.editor.selection().caret == selection.caret)
+
+        prompt.field.setText(Support.repeat("1", Document.limit + 1))
+        Application.execute(screen, app, ui, {
+            kind: "answer"; session: session; data: prompt }.freeze())
+        Assertions.require(ui.modal === prompt)
+        Assertions.require(session.editor.text() == "abc")
+    }),
+
+    Test("TOOL022 controller dispatch forwards a sample and works without one", () => {
+        screen: Support.screen(24, 80)
+        session: opened("a.txt", "abc")
+        timing: Support.timing(Array(Support.millis(5)))
+        app: Support.app(session, timing: timing)
+        ui: Desktop.create(screen, app)
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("x"),
+            observedAt: app.timing.monotonicNanoseconds())
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("y"))
+        Assertions.require(session.editor.text() == "xyabc")
+        Assertions.require(timing.calls == 1)
+    }),
+
+    Test("TOOL022 a first timed click chooses once without activation", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        modal: fixture.ui.modal
+        cell: Support.cellOf(screen, "two.txt")
+        Assertions.require(cell !== null)
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        Assertions.require(fixture.ui.modal === modal)
+        Assertions.require(modal.chooser.parts().name.text() == "two.txt")
+        Assertions.require(fixture.io.calls.size() == 0)
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        Assertions.require(fixture.app.documents.size() == 1)
+    }),
+
+    Test("TOOL022 a matching second click opens the regular file once", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        cell: Support.cellOf(screen, "two.txt")
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        clickAt(screen, fixture, cell, Support.millis(1100))
+        Assertions.require(fixture.ui.modal === null)
+        Assertions.require(fixture.io.calls.size() == 2)
+        Assertions.require(fixture.io.calls[0] == "metadata")
+        Assertions.require(fixture.io.calls[1] == "read")
+        Assertions.require(fixture.app.documents.size() == 2)
+        Assertions.require(fixture.app.documents[0] === fixture.session)
+        Assertions.require(Paths.format(fixture.app.session.path) == "two.txt")
+        Assertions.require(fixture.app.session.editor.text() == "two")
+    }),
+
+    Test("TOOL022 a matching second click at exactly 400 ms navigates once", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+        Assertions.require(cell !== null)
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        clickAt(screen, fixture, cell, Support.millis(1400))
+        Assertions.require(fixture.io.directoryCalls.size() == 2)
+        Assertions.require(Paths.format(fixture.io.directoryCalls[1]) == "folder")
+        Assertions.require(fixture.ui.modal.chooser === chooser)
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "folder")
+        Assertions.require(fixture.io.calls.size() == 0)
+    }),
+
+    Test("TOOL022 a second click after 401 ms does not activate", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        clickAt(screen, fixture, cell, Support.millis(1401))
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "")
+        Assertions.require(chooser.parts().name.text() == "folder/")
+    }),
+
+    Test("TOOL022 a replaced observation cannot complete an old pair", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        previous: chooser.snapshot()
+        chooser.parts().name.setText("folder/")
+        chooser.submit()
+        Application.execute(screen, fixture.app, fixture.ui, Desktop.take(fixture.ui))
+        Assertions.require(chooser.snapshot() !== previous)
+        Assertions.require(fixture.io.directoryCalls.size() == 2)
+
+        clickAt(screen, fixture, cell, Support.millis(1100))
+        Assertions.require(fixture.io.directoryCalls.size() == 2)
+        Assertions.require(fixture.io.calls.size() == 0)
+        Assertions.require(fixture.ui.modal.chooser === chooser)
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "folder")
+    }),
+
+    Test("TOOL022 a second click on another row only changes the selection", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        two: Support.cellOf(screen, "two.txt")
+        one: Support.cellOf(screen, "one.txt")
+        Assertions.require(one !== null)
+
+        clickAt(screen, fixture, two, Support.millis(1000))
+        clickAt(screen, fixture, one, Support.millis(1100))
+        Assertions.require(chooser.parts().name.text() == "one.txt")
+        Assertions.require(fixture.ui.modal.chooser === chooser)
+        Assertions.require(fixture.io.calls.size() == 0)
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+    }),
+
+    Test("TOOL022 focus, geometry and region changes retire the candidate", () => {
+        // Focus change between the clicks.
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        cell: Support.cellOf(screen, "folder/")
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        Application.dispatch(screen, fixture.app, fixture.ui,
+            Support.key("tab"), observedAt: Support.millis(1050))
+        clickAt(screen, fixture, cell, Support.millis(1100))
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+
+        // A resize invalidates the drawn geometry.
+        screen2: Support.screen(32, 100)
+        fixture2: timedChooser(screen2)
+        cell2: Support.cellOf(screen2, "folder/")
+        clickAt(screen2, fixture2, cell2, Support.millis(1000))
+        Application.dispatch(screen2, fixture2.app, fixture2.ui,
+            Support.resize(32, 100), observedAt: Support.millis(1050))
+        clickAt(screen2, fixture2, cell2, Support.millis(1100))
+        Assertions.require(fixture2.io.directoryCalls.size() == 1)
+
+        // A second gesture released outside the item is no click on it.
+        screen3: Support.screen(32, 100)
+        fixture3: timedChooser(screen3)
+        folder: Support.cellOf(screen3, "folder/")
+        two: Support.cellOf(screen3, "two.txt")
+        clickAt(screen3, fixture3, folder, Support.millis(1000))
+        frame(screen3, fixture3.app, fixture3.ui)
+        Application.dispatch(screen3, fixture3.app, fixture3.ui,
+            Support.press(folder.row, folder.column),
+            observedAt: Support.millis(1100))
+        frame(screen3, fixture3.app, fixture3.ui)
+        Application.dispatch(screen3, fixture3.app, fixture3.ui,
+            Support.release(two.row, two.column),
+            observedAt: Support.millis(1150))
+        Assertions.require(fixture3.io.directoryCalls.size() == 1)
+        Assertions.require(fixture3.io.calls.size() == 0)
+    }),
+
+    Test("TOOL022 an event without a sample retires the candidate", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        cell: Support.cellOf(screen, "folder/")
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        frame(screen, fixture.app, fixture.ui)
+        Application.dispatch(screen, fixture.app, fixture.ui,
+            Support.press(cell.row, cell.column))
+        frame(screen, fixture.app, fixture.ui)
+        Application.dispatch(screen, fixture.app, fixture.ui,
+            Support.release(cell.row, cell.column),
+            observedAt: Support.millis(1100))
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        // Without Timing every click remains an ordinary single click.
+        Assertions.require(fixture.ui.modal.chooser.parts().name.text() == "folder/")
+    }),
+
+    Test("TOOL022 a negative sample signals Error before any gesture effect", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+
+        frame(screen, fixture.app, fixture.ui)
+        Assertions.require(refused(() => Application.dispatch(
+            screen, fixture.app, fixture.ui,
+            Support.press(cell.row, cell.column), observedAt: -1)))
+        Assertions.require(chooser.parts().name.text() == "")
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        Assertions.require(fixture.io.calls.size() == 0)
+        Assertions.require(fixture.ui.pending === null)
+    }),
+
+    Test("TOOL022 a decreasing sample signals Error before any gesture effect", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        Assertions.require(chooser.parts().name.text() == "folder/")
+        frame(screen, fixture.app, fixture.ui)
+        Assertions.require(refused(() => Application.dispatch(
+            screen, fixture.app, fixture.ui,
+            Support.press(cell.row, cell.column),
+            observedAt: Support.millis(900))))
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "")
+        Assertions.require(fixture.io.calls.size() == 0)
+        Assertions.require(fixture.ui.pending === null)
+    }),
+
+    Test("TOOL022 a non-Integer sample signals Error before any gesture effect", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+
+        for(sample in Array(1.5, "1000", true)) {
+            frame(screen, fixture.app, fixture.ui)
+            Assertions.require(refused(() => Application.dispatch(
+                screen, fixture.app, fixture.ui,
+                Support.press(cell.row, cell.column), observedAt: sample)))
+        }
+        Assertions.require(chooser.parts().name.text() == "")
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        Assertions.require(fixture.io.calls.size() == 0)
+        Assertions.require(fixture.ui.pending === null)
+    }),
+
+    Test("TOOL022 keyboard activation of a selected row is independent of pairing", () => {
+        screen: Support.screen(32, 100)
+        fixture: timedChooser(screen)
+        chooser: fixture.ui.modal.chooser
+        cell: Support.cellOf(screen, "folder/")
+
+        // One timed click selects the row and focuses the Files list.
+        clickAt(screen, fixture, cell, Support.millis(1000))
+        Assertions.require(fixture.io.directoryCalls.size() == 1)
+        // Enter, long after the pair interval, still activates it once.
+        Application.dispatch(screen, fixture.app, fixture.ui,
+            Support.key("enter"), observedAt: Support.millis(9000))
+        Assertions.require(fixture.io.directoryCalls.size() == 2)
+        Assertions.require(Paths.format(chooser.snapshot().directory) == "folder")
+        Assertions.require(fixture.io.calls.size() == 0)
+    }),
+
+    Test("TOOL022 a Quit retry after the document changed cancels Quit", () => {
+        screen: Support.screen(32, 100)
+        session: dirtyUntitled("approved")
+        seen: { paths: Array() }
+        app: saveAsApp(session, Array(collisionReceipt(), committedReceipt()), seen)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "quit")
+        choose(screen, app, ui, "save")
+        answer(screen, app, ui, "taken.txt")
+        Assertions.require(ui.quit !== null)
+        session.editor.replaceSelection(" changed")
+        answer(screen, app, ui, "free.txt")
+        Assertions.require(ui.quit === null)
+        Assertions.require(ui.modal === null)
+        Assertions.require(app.running)
+        Assertions.require(seen.paths.size() == 1)
+        Assertions.require(session.path === null)
+        Assertions.require(session.original === null)
+        Assertions.require(Document.dirty(session))
+    }),
+
     Test("TOOL021 Open uses the public compound chooser", () => {
         screen: Support.screen(32, 100)
         session: opened("one.txt", "one")
@@ -544,7 +1289,7 @@ tests: Array(
 
         Assertions.require(chooser.role() == "fileChooser")
         Assertions.require(parts.files.role() == "listBox")
-        Assertions.require(parts.name.role() == "textBox")
+        Assertions.require(parts.name.role() == "editableTextBox")
         Assertions.require(parts.accept.role() == "button")
         Assertions.require(io.directoryCalls.size() == 1)
         Assertions.require(io.calls.size() == 0)
@@ -917,7 +1662,7 @@ tests: Array(
         Assertions.require(Document.dirty(session))
     }),
 
-    Test("Unicode prompt uses exact text and refuses newline insertion", () => {
+    Test("Unicode prompt uses exact text and refuses a multiline value", () => {
         screen: Support.screen(32, 100)
         session: opened("a.txt", "x \u{754c}\u{1f600} y")
         app: Support.app(session)
@@ -931,17 +1676,25 @@ tests: Array(
         }
 
         prompt: ui.modal
-        revision: prompt.editor.revision()
+        field: prompt.field
+        Assertions.require(field.text() == "\u{754c}\u{1f600}")
 
+        // TOOL022: the rich field accepts raw Strings; the application's
+        // single-line policy refuses the value at confirmation and keeps
+        // the field for correction without touching the document.
+        field.setText("\u{754c}\n\u{1f600}")
         frame(screen, app, ui)
-        Assertions.signals(Error, () =>
-            Application.dispatch(screen, app, ui, Support.text("\n")))
+        Application.dispatch(screen, app, ui, Support.key("enter"))
 
         Assertions.require(ui.modal === prompt)
-        Assertions.require(prompt.editor.revision() == revision)
-        Assertions.require(ui.modal.editor.text() == "\u{754c}\u{1f600}")
+        Assertions.require(prompt.field === field)
+        Assertions.require(field.text() == "\u{754c}\n\u{1f600}")
+        Assertions.require(session.lastQuery === null)
+        Assertions.require(session.searches.size() == 0)
         Assertions.require(session.editor.text() == "x \u{754c}\u{1f600} y")
+        Assertions.require(!Document.dirty(session))
 
+        field.setText("\u{754c}\u{1f600}")
         frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.key("enter"))
 
@@ -967,6 +1720,188 @@ tests: Array(
         frame(screen, app, ui)
         Application.dispatch(screen, app, ui, Support.text("z"))
         Assertions.require(session.editor.text() == "zabc")
+    }),
+
+    Test("dialogs show real buttons and no instruction text", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "find")
+        frame(screen, app, ui)
+        Assertions.require(!Support.shows(screen, "Enter confirms"))
+        Assertions.require(Support.cellOf(screen, "Cancel") !== null)
+        Desktop.clearOverlay(ui)
+
+        command(screen, app, ui, "gotoLine")
+        frame(screen, app, ui)
+        Assertions.require(!Support.shows(screen, "Enter confirms"))
+        Assertions.require(Support.cellOf(screen, "Go To") !== null)
+        Assertions.require(Support.cellOf(screen, "Cancel") !== null)
+        Desktop.clearOverlay(ui)
+
+        command(screen, app, ui, "replace")
+        frame(screen, app, ui)
+        Assertions.require(!Support.shows(screen, "Enter confirms"))
+        Assertions.require(Support.cellOf(screen, "Replace with") !== null)
+        Assertions.require(Support.cellOf(screen, "Replace All") !== null)
+        Assertions.require(Support.cellOf(screen, "Cancel") !== null)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(ui.modal === null)
+    }),
+
+    Test("Replace dialog Enter replaces the next match from the caret", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "cat cat cat")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        session.editor.select(1, 1)
+
+        command(screen, app, ui, "replace")
+        Assertions.require(ui.modal.field.text() == "")
+        Assertions.require(ui.modal.replacement.role() == "editableTextBox")
+        frame(screen, app, ui)
+        typed(screen, app, ui, "cat")
+        frame(screen, app, ui)
+        // Tab moves to Replace with; text goes to the second field only.
+        Application.dispatch(screen, app, ui, Support.key("tab"))
+        frame(screen, app, ui)
+        typed(screen, app, ui, "dog")
+        Assertions.require(ui.modal.field.text() == "cat")
+        Assertions.require(ui.modal.replacement.text() == "dog")
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.editor.text() == "cat dog cat")
+        Assertions.require(session.status == "Replaced one match")
+        Assertions.require(session.lastQuery == "cat")
+        Assertions.require(session.editor.undo())
+        Assertions.require(session.editor.text() == "cat cat cat")
+
+        // The multiline editor keeps its mode indicator on the status row.
+        frame(screen, app, ui)
+        Assertions.require(Support.shows(screen, "INS"))
+    }),
+
+    Test("Shift+Tab returns focus and Tab reaches the buttons", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "ab ab")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "replace")
+        modal: ui.modal
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("tab"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("backTab"))
+        frame(screen, app, ui)
+        typed(screen, app, ui, "ab")
+        Assertions.require(modal.field.text() == "ab")
+        Assertions.require(modal.replacement.text() == "")
+
+        // Find, Replace with, Replace, Replace All: Enter activates the
+        // focused button rather than the default action.
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("tab"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.text("X"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("tab"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("tab"))
+        frame(screen, app, ui)
+        Application.dispatch(screen, app, ui, Support.key("enter"))
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.editor.text() == "X X")
+        Assertions.require(session.status == "Replaced 2 matches")
+    }),
+
+    Test("Replace All and Cancel buttons respond to the mouse", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "ab ab")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+        click: (fragment) => {
+            frame(screen, app, ui)
+            cell: Support.cellOf(screen, fragment)
+            Assertions.require(cell !== null)
+            Application.dispatch(screen, app, ui,
+                Support.press(cell.row, cell.column + 1))
+            frame(screen, app, ui)
+            Application.dispatch(screen, app, ui,
+                Support.release(cell.row, cell.column + 1))
+        }
+
+        command(screen, app, ui, "replace")
+        ui.modal.field.setText("ab")
+        ui.modal.replacement.setText("c")
+        click("Cancel")
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.editor.text() == "ab ab")
+        Assertions.require(session.editor.revision() == 0)
+        Assertions.require(session.searches.size() == 0)
+
+        command(screen, app, ui, "replace")
+        ui.modal.field.setText("ab")
+        ui.modal.replacement.setText("c")
+        click("Replace All")
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.editor.text() == "c c")
+        Assertions.require(session.searches.size() == 1)
+    }),
+
+    Test("Replace refusals keep the dialog and the document", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "x" + Support.repeat("a", 1048574) + "x")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "replace")
+        modal: ui.modal
+        Application.execute(screen, app, ui, {
+            kind: "answerAll"; session: session; data: modal }.freeze())
+        Assertions.require(ui.modal === modal)
+        Assertions.require(modal.hint.text() == "The search text is empty")
+
+        modal.field.setText("x")
+        modal.replacement.setText("1\n2")
+        Application.execute(screen, app, ui, {
+            kind: "answerAll"; session: session; data: modal }.freeze())
+        Assertions.require(ui.modal === modal)
+        Assertions.require(modal.replacement.text() == "1\n2")
+
+        modal.replacement.setText("xy")
+        Application.execute(screen, app, ui, {
+            kind: "answerAll"; session: session; data: modal }.freeze())
+        Assertions.require(ui.modal === null)
+        Assertions.require(session.status == Commands.limitRefusal)
+        Assertions.require(session.editor.revision() == 0)
+
+        // A missing match reports without changing the document.
+        command(screen, app, ui, "replace")
+        ui.modal.field.setText("zz")
+        Application.execute(screen, app, ui, {
+            kind: "answer"; session: session; data: ui.modal }.freeze())
+        Assertions.require(session.status == "Not found: the document is unchanged")
+        Assertions.require(session.editor.revision() == 0)
+    }),
+
+    Test("answerAll is refused for prompts without a replacement", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "abc")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "find")
+        modal: ui.modal
+        modal.field.setText("b")
+        Application.execute(screen, app, ui, {
+            kind: "answerAll"; session: session; data: modal }.freeze())
+        Assertions.require(ui.modal === modal)
+        Assertions.require(session.searches.size() == 0)
     }),
 
     Test("closing the last document is not Quit", () => {

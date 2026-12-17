@@ -17,7 +17,7 @@
 // Entry of the ProtosEdit package: `protos [host options] run Main [args]`.
 //
 // Host options precede Main and are handled by the Protos launcher. The
-// bootstrap slots `filesystem` and `entropy` exist only when the host granted
+// bootstrap slots `filesystem`, `entropy` and `timing` exist only when the host granted
 // them; their absence is checked before any access and is distinct from a
 // present slot. Imported modules receive no bootstrap authority implicitly:
 // everything the application may use is passed to it explicitly here.
@@ -30,6 +30,9 @@ grantedFilesystem: null
 if(hasFilesystem) { grantedFilesystem = filesystem }
 grantedEntropy: null
 if(hasEntropy) { grantedEntropy = entropy }
+hasTiming: context.hasSlot("timing")
+grantedTiming: null
+if(hasTiming) { grantedTiming = timing }
 
 Application.run({
     args: process.args()
@@ -38,4 +41,6 @@ Application.run({
     filesystem: grantedFilesystem
     hasEntropy: hasEntropy
     entropy: grantedEntropy
+    hasTiming: hasTiming
+    timing: grantedTiming
 })

@@ -18,19 +18,23 @@ not active.
 Use Window / Next or Previous, or F6 with desktop keys. Open `hello.protos`
 again: its existing tab activates rather than creating a duplicate.
 
+Menu items that are unavailable, such as Edit / Copy without a selection,
+are shown attenuated, keeping a fainter mnemonic accent, and cannot be
+activated.
+
 Choose View / Vertical tabs. Drag the separator left or right and release
 (or View / Resize sidebar, arrows, Enter). Try another adjustment and cancel
 with Escape. Switch to horizontal tabs and back; the confirmed width remains.
 
 Choose Window / Tile vertically, Tile horizontally, Tile grid and Cascade.
 Drag a title to move a window and its visible bottom-right resize grip
-to resize it. The
+to resize it; the grip changes appearance while it is captured. The
 keyboard alternatives are Window / Move with arrows and Resize with arrows;
 Enter confirms, Escape cancels. Maximize then Restore returns to the retained
 arrangement. Select View / Horizontal tabs to return to tabs.
 
 Scroll one document, switch to the other, then return: each retains its own
-viewport. Select some text, copy it through Edit / Copy, and paste in another
+viewport and its own Insert/Overwrite mode. Select some text, copy it through Edit / Copy, and paste in another
 document. Undo in that document does not undo edits in the first.
 
 Modify both documents without saving. Quit and select Discard for one, then

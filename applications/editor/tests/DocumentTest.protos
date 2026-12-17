@@ -36,6 +36,8 @@ octets: (...values) => {
 
 repeat: (scalar, count) => Support.repeat(scalar, count)
 
+opened: (name, text) => Document.fromBytes(Paths.parse(name), utf8(text))
+
 roundTrip: (text) => {
     bytes: utf8(text)
     session: Document.fromBytes(Paths.parse("f.txt"), bytes)
@@ -216,6 +218,100 @@ tests: Array(
     Test("decimal formats nonnegative integers", () => {
         Assertions.require(Document.decimal(0) == "0")
         Assertions.require(Document.decimal(1048576) == "1048576")
+    }),
+    Test("TOOL022 range admission counts the exact replaced interval", () => {
+        session: opened("a.txt", "abc")
+        editor: session.editor
+        editor.select(1, 1)
+        revision: editor.revision()
+        Assertions.require(Document.admitsRange(editor, 0, 3, "xyz"))
+        Assertions.require(Document.admitsRange(editor, 1, 1, "q"))
+        Assertions.require(editor.revision() == revision)
+        Assertions.require(editor.text() == "abc")
+        Assertions.require(editor.selection().caret == 1)
+    }),
+    Test("TOOL022 equal-byte overwrite at the exact limit is admitted", () => {
+        session: opened("full.txt", repeat("a", Document.limit))
+        editor: session.editor
+        editor.select(5, 5)
+        revision: editor.revision()
+        Assertions.require(Document.admitsRange(editor, 5, 6, "b"))
+        Assertions.require(!Document.admitsRange(editor, 5, 6, "bc"))
+        Assertions.require(!Document.admitsRange(editor, 5, 5, "b"))
+        // A two-octet scalar cannot replace one octet at the limit.
+        Assertions.require(!Document.admitsRange(editor, 5, 6, "\u{e9}"))
+        Assertions.require(Document.admitsRange(editor, 5, 7, "\u{e9}"))
+        Assertions.require(editor.revision() == revision)
+        Assertions.require(editor.selection().caret == 5)
+        Assertions.require(!Document.dirty(session))
+    }),
+    Test("TOOL022 multibyte replacement accounting uses exact octets", () => {
+        // 349524 three-octet scalars plus four ASCII octets fill the limit.
+        text: repeat("\u{754c}", 349524) + "abcd"
+        Assertions.require(utf8(text).size() == Document.limit)
+        session: opened("wide.txt", text)
+        editor: session.editor
+        last: text.size()
+        Assertions.require(Document.admitsRange(editor, last - 3, last, "\u{754c}"))
+        Assertions.require(!Document.admitsRange(editor, last - 2, last, "\u{754c}"))
+        Assertions.require(Document.admitsRange(editor, 0, 1, "xyz"))
+        Assertions.require(!Document.admitsRange(editor, 0, 1, "wxyz"))
+        Assertions.require(editor.text() == text)
+    }),
+    Test("TOOL022 selection admission delegates to the selected range", () => {
+        session: opened("full.txt", repeat("a", Document.limit))
+        editor: session.editor
+        editor.select(3, 1)
+        Assertions.require(Document.admits(editor, "xy") ==
+            Document.admitsRange(editor, 1, 3, "xy"))
+        Assertions.require(Document.admits(editor, "xy"))
+        Assertions.require(!Document.admits(editor, "xyz"))
+        Assertions.require(editor.selection().anchor == 3)
+        Assertions.require(editor.selection().caret == 1)
+    }),
+    Test("TOOL022 search history starts empty and records nonempty queries", () => {
+        session: Document.empty(null)
+        Assertions.require(session.searches.size() == 0)
+        Document.remember(session, "")
+        Assertions.require(session.searches.size() == 0)
+        Document.remember(session, "first")
+        Document.remember(session, " second ")
+        Assertions.require(session.searches.size() == 2)
+        Assertions.require(session.searches[0] == "first")
+        Assertions.require(session.searches[1] == " second ")
+        Assertions.require(session.lastQuery === null)
+    }),
+    Test("TOOL022 search history keeps the newest 128 entries", () => {
+        session: Document.empty(null)
+        index: 0
+        while(index < 130) {
+            Document.remember(session, "q" + Document.decimal(index))
+            index = index + 1
+        }
+        Assertions.require(session.searches.size() == 128)
+        Assertions.require(session.searches[0] == "q2")
+        Assertions.require(session.searches[127] == "q129")
+    }),
+    Test("TOOL022 search history keeps at most 4 MiB of UTF-8", () => {
+        session: Document.empty(null)
+        large: repeat("a", Document.limit)
+        Document.remember(session, large + "1")
+        Document.remember(session, large + "2")
+        Document.remember(session, large + "3")
+        Document.remember(session, large + "4")
+        Assertions.require(session.searches.size() == 3)
+        Assertions.require(session.searches[0] == large + "2")
+        Assertions.require(session.searchOctets == (3 * (Document.limit + 1)))
+        Document.remember(session, "small")
+        Assertions.require(session.searches.size() == 4)
+        Assertions.require(session.searches[3] == "small")
+    }),
+    Test("TOOL022 search histories of different sessions are independent", () => {
+        first: Document.empty(null)
+        second: Document.empty(null)
+        Document.remember(first, "only first")
+        Assertions.require(second.searches.size() == 0)
+        Assertions.require(first.searches !== second.searches)
     })
 )
 tests.freeze()

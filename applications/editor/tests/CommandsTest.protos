@@ -133,7 +133,8 @@ tests: Array(
         Assertions.require(ui.modal.chooser.role() == "fileChooser")
         Assertions.require(ui.modal.session === session)
         Assertions.require(ui.modal.action == "saveAs")
-        Assertions.require(ui.modal.data == "quit")
+        Assertions.require(ui.modal.data.after == "quit")
+        Assertions.require(ui.modal.data.text == "unsaved")
         Assertions.require(ui.modal.chooser.parts().name.text() == "")
         Assertions.require(ui.modal.chooser.snapshot().entries.size() == 0)
         Assertions.require(io.directoryCalls.size() == 1)
@@ -274,6 +275,88 @@ tests: Array(
         Assertions.require(Commands.replaceMatch(session.editor, "x", "xyz") == "tooLarge")
         Assertions.require(session.editor.revision() == 0)
         Assertions.require(Commands.replaceMatch(session.editor, "x", "z") == "replaced")
+    }),
+    Test("Replace All changes every match as one undo unit", () => {
+        session: opened("cat a cat\ncatcat")
+        session.editor.select(5, 5)
+        result: Commands.replaceAll(session.editor, "cat", "dog")
+        Assertions.require(result.outcome == "replaced")
+        Assertions.require(result.count == 4)
+        Assertions.require(session.editor.text() == "dog a dog\ndogdog")
+        Assertions.require(session.editor.revision() == 1)
+        Assertions.require(session.editor.undo())
+        Assertions.require(session.editor.text() == "cat a cat\ncatcat")
+        Assertions.require(!session.editor.undo())
+        Assertions.require(session.editor.redo())
+        Assertions.require(session.editor.text() == "dog a dog\ndogdog")
+    }),
+    Test("Replace All matches do not overlap and keep grapheme boundaries", () => {
+        session: opened("aaaa e\u{301} e")
+        result: Commands.replaceAll(session.editor, "aa", "b")
+        Assertions.require(result.count == 2)
+        Assertions.require(session.editor.text() == "bb e\u{301} e")
+        // "e" inside the e + U+0301 cluster is not a match.
+        second: Commands.replaceAll(session.editor, "e", "E")
+        Assertions.require(second.count == 1)
+        Assertions.require(session.editor.text() == "bb e\u{301} E")
+    }),
+    Test("Replace All without a match changes nothing", () => {
+        session: opened("abc")
+        session.editor.select(1, 2)
+        result: Commands.replaceAll(session.editor, "zz", "y")
+        Assertions.require(result.outcome == "noMatch")
+        Assertions.require(result.count == 0)
+        Assertions.require(session.editor.revision() == 0)
+        Assertions.require(selection(session).anchor == 1)
+        Assertions.require(selection(session).caret == 2)
+    }),
+    Test("Replace All admits text at the limit exactly", () => {
+        session: opened("x" + Support.repeat("a", 1048572) + "x")
+        result: Commands.replaceAll(session.editor, "x", "\u{e9}")
+        Assertions.require(result.outcome == "replaced")
+        Assertions.require(Document.encode(session.editor.text()).size() ==
+            Document.limit)
+    }),
+    Test("an oversized Replace All is refused before any change", () => {
+        session: opened("x" + Support.repeat("a", 1048574) + "x")
+        session.editor.select(3, 3)
+        result: Commands.replaceAll(session.editor, "x", "xy")
+        Assertions.require(result.outcome == "tooLarge")
+        Assertions.require(result.count == 2)
+        Assertions.require(session.editor.revision() == 0)
+        Assertions.require(selection(session).anchor == 3)
+        Assertions.require(!session.editor.undo())
+    }),
+    Test("Find within an interval only matches entirely inside it and wraps there", () => {
+        session: opened("ab ab ab ab")
+        within: { start: 2; end: 8 }.freeze()
+        session.editor.select(0, 0)
+        Assertions.require(Commands.find(session.editor, "ab", within: within))
+        Assertions.require(selection(session).anchor == 3)
+        Assertions.require(Commands.find(session.editor, "ab", within: within))
+        Assertions.require(selection(session).anchor == 6)
+        // The match at 9 is outside; the search wraps to the interval start.
+        Assertions.require(Commands.find(session.editor, "ab", within: within))
+        Assertions.require(selection(session).anchor == 3)
+        // A match crossing the interval end does not count.
+        session.editor.select(0, 0)
+        Assertions.require(!Commands.find(session.editor, "ab",
+            within: { start: 0; end: 1 }.freeze()))
+        Assertions.require(selection(session).caret == 0)
+    }),
+    Test("Replace All within an interval leaves text outside unchanged", () => {
+        session: opened("ab ab ab ab")
+        result: Commands.replaceAll(session.editor, "ab", "X",
+            within: { start: 2; end: 9 }.freeze())
+        Assertions.require(result.outcome == "replaced")
+        Assertions.require(result.count == 2)
+        Assertions.require(session.editor.text() == "ab X X ab")
+        Assertions.require(session.editor.undo())
+        Assertions.require(session.editor.text() == "ab ab ab ab")
+        empty: Commands.replaceAll(session.editor, "ab", "X",
+            within: { start: 2; end: 3 }.freeze())
+        Assertions.require(empty.outcome == "noMatch")
+        Assertions.require(session.editor.text() == "ab ab ab ab")
     }),
     Test("Go to line counts CRLF once and accepts the final empty line", () => {
         session: opened("a\r\nb\rc\n")
@@ -444,6 +527,167 @@ tests: Array(
         ui: Desktop.create(screen, app)
         command(screen, app, ui, "quit")
         Assertions.require(!app.running)
+    }),
+    Test("TOOL022 Save As result reports a committed publication and its receipt", () => {
+        receipt: Support.receipt(Support.resolved(null), true)
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => {
+            Assertions.require(x === null)
+            receipt
+        })
+        session: holding("text")
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        result: Commands.saveAsResult(app, Paths.parse("new.txt"), target: session)
+        Assertions.require(result.committed)
+        Assertions.require(!result.recoverable)
+        Assertions.require(!result.cancelled)
+        Assertions.require(!result.cleanupFailed)
+        Assertions.require(result.receipt === receipt)
+        Assertions.require(result.outcome.published)
+        Assertions.require(Paths.format(session.path) == "new.txt")
+        Assertions.require(!Document.dirty(session))
+    }),
+    Test("TOOL022 Save As onto an open document is a recoverable refusal", () => {
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => { Error().signal() })
+        first: holding("first")
+        app: Support.app(first, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        other: opened("other")
+        Application.Documents.add(app, other)
+        result: Commands.saveAsResult(app, Paths.parse("doc.txt"), target: first)
+        Assertions.require(!result.committed)
+        Assertions.require(result.recoverable)
+        Assertions.require(result.problem == Commands.openDestinationRefusal)
+        Assertions.require(result.receipt === null)
+        Assertions.require(io.calls.size() == 0)
+        Assertions.require(first.path === null)
+        Assertions.require(Document.dirty(first))
+        Assertions.require(!Commands.saveAs(app, Paths.parse("doc.txt"), target: first))
+    }),
+    Test("TOOL022 exclusive collision is recoverable and never overwrites", () => {
+        failure: IOError {}
+        receipt: Support.receipt(Support.failed(failure), false)
+        io: Support.io(
+            Array(Support.at("taken.txt", Support.regular(3))),
+            Array(Support.at("taken.txt", utf8("old"))),
+            publish: (f, p, e, x, b, m) => {
+                Assertions.require(x === null)
+                receipt
+            })
+        session: holding("mine")
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        result: Commands.saveAsResult(app, Paths.parse("taken.txt"), target: session)
+        Assertions.require(!result.committed)
+        Assertions.require(result.recoverable)
+        Assertions.require(result.error === failure)
+        Assertions.require(result.receipt === receipt)
+        Assertions.require(result.problem !== null)
+        Assertions.require(session.path === null)
+        Assertions.require(Document.dirty(session))
+        publishes: 0
+        for(call in io.calls) {
+            if(call == "publish") { publishes = publishes + 1 }
+        }
+        Assertions.require(publishes == 1)
+    }),
+    Test("TOOL022 an uncommitted cancellation is not recoverable", () => {
+        receipt: Support.receipt(Support.cancelled(), false)
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => receipt)
+        session: holding("mine")
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        result: Commands.saveAsResult(app, Paths.parse("new.txt"), target: session)
+        Assertions.require(!result.committed)
+        Assertions.require(result.cancelled)
+        Assertions.require(!result.recoverable)
+        Assertions.require(result.receipt === receipt)
+        Assertions.require(session.path === null)
+    }),
+    Test("TOOL022 cleanup diagnostics keep commit and uncertainty distinct", () => {
+        cleanupError: IOError {}
+        committed: Support.receipt(Support.resolved(null), true, cleanupError: cleanupError)
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => committed)
+        session: holding("mine")
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        result: Commands.saveAsResult(app, Paths.parse("new.txt"), target: session)
+        Assertions.require(result.committed)
+        Assertions.require(result.cleanupFailed)
+        Assertions.require(!result.recoverable)
+        Assertions.require(app.shared.cleanups.size() == 1)
+        Assertions.require(app.shared.cleanups[0].error === cleanupError)
+
+        failedCleanup: Support.receipt(Support.failed(IOError {}), false, cleanupError: IOError {})
+        io2: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => failedCleanup)
+        other: holding("other")
+        app2: Support.app(other, io: io2, fs: Support.fsToken, entropy: Support.entropyToken)
+        uncertain: Commands.saveAsResult(app2, Paths.parse("x.txt"), target: other)
+        Assertions.require(!uncertain.committed)
+        Assertions.require(uncertain.cleanupFailed)
+        Assertions.require(!uncertain.recoverable)
+        Assertions.require(other.path === null)
+    }),
+    Test("TOOL022 missing authority is not a recoverable destination refusal", () => {
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => { Error().signal() })
+        for(grants in Array(
+            { fs: null; entropy: Support.entropyToken },
+            { fs: Support.fsToken; entropy: null })) {
+            session: holding("mine")
+            app: Support.app(session, io: io, fs: grants.fs, entropy: grants.entropy)
+            result: Commands.saveAsResult(app, Paths.parse("new.txt"), target: session)
+            Assertions.require(!result.committed)
+            Assertions.require(!result.recoverable)
+            Assertions.require(!result.cancelled)
+            Assertions.require(result.receipt === null)
+            Assertions.require(result.problem ==
+                "Save is unavailable without Filesystem and Entropy grants")
+            Assertions.require(session.path === null)
+            Assertions.require(session.original === null)
+            Assertions.require(session.saved == "")
+        }
+        Assertions.require(io.calls.size() == 0)
+    }),
+    Test("TOOL022 a completion error after commit stays committed", () => {
+        failure: IOError {}
+        receipt: Support.receipt(Support.failed(failure), true)
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => receipt)
+        session: holding("mine")
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        result: Commands.saveAsResult(app, Paths.parse("new.txt"), target: session)
+        Assertions.require(result.committed)
+        Assertions.require(!result.recoverable)
+        Assertions.require(!result.cancelled)
+        Assertions.require(result.error === failure)
+        Assertions.require(result.receipt === receipt)
+        Assertions.require(result.outcome.published)
+        Assertions.require(receipt.outcomeCalls == 1)
+        Assertions.require(Paths.format(session.path) == "new.txt")
+        Assertions.require(session.saved == "mine")
+        Assertions.require(Document.bytesEqual(session.original, utf8("mine")))
+        Assertions.require(io.calls.size() == 1)
+    }),
+    Test("TOOL022 an uncommitted refusal keeps path and both baselines", () => {
+        receipt: Support.receipt(Support.failed(IOError {}), false)
+        io: Support.io(
+            Array(Support.at("taken.txt", Support.regular(3))),
+            Array(Support.at("taken.txt", utf8("old"))),
+            publish: (f, p, e, x, b, m) => receipt)
+        session: opened("base")
+        session.editor.select(4, 4)
+        session.editor.replaceSelection("!")
+        original: session.original
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        result: Commands.saveAsResult(app, Paths.parse("taken.txt"), target: session)
+        Assertions.require(result.recoverable)
+        Assertions.require(!result.outcome.published)
+        Assertions.require(receipt.outcomeCalls == 1)
+        Assertions.require(Paths.format(session.path) == "doc.txt")
+        Assertions.require(session.original === original)
+        Assertions.require(session.saved == "base")
+        Assertions.require(Document.dirty(session))
+    }),
+    Test("TOOL022 Boolean saveAs reports the actual publication", () => {
+        receipt: Support.receipt(Support.resolved(null), true)
+        io: Support.io(Array(), Array(), publish: (f, p, e, x, b, m) => receipt)
+        session: holding("mine")
+        app: Support.app(session, io: io, fs: Support.fsToken, entropy: Support.entropyToken)
+        Assertions.require(Commands.saveAs(app, Paths.parse("new.txt"), target: session) === true)
     })
 )
 tests.freeze()

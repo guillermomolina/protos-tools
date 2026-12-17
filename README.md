@@ -7,6 +7,9 @@ platform, by building ordinary, independently developed applications on top of
 the public Protos language and Standard Library.
 
 > **Status:** ProtosEdit 0.3.0 — reusable terminal widgets and file selection.
+> Adoption of I216 (managed caret, Insert/Overwrite, rich prompts, chooser
+> locations and recoverable Save As) is in development under TOOL022 and
+> is not yet validated or released.
 
 > **Known runtime limitation:** Native 0.4.297-SNAPSHOT still fails initial desktop readiness for the single-line 1 MiB fixtures in PTY scenarios 29 and 30. A timeout can require termination without terminal restoration. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction. Full Native PTY acceptance: 46/48, with no skipped scenarios. The owner approved independent functional publication; `make check-all` did not pass.
 
@@ -96,6 +99,15 @@ updated modern desktop presentation.
 See the [FileChooser tutorial](applications/editor/tutorials/06-file-chooser.md)
 and [TOOL021](https://github.com/guillermomolina/protos/issues/1537).
 
+[TOOL022](https://github.com/guillermomolina/protos/issues/1547) adopts the
+public I216 contracts: the managed Screen cursor with three caret
+preferences, Insert/Overwrite editing in rich EditorViews, rich single-line
+TextBox prompts with a per-document committed search history, chooser
+location metadata, timed chooser activation through the independent
+`--allow-timing` grant and recoverable Save As collisions. It requires
+Protos 0.4.299-SNAPSHOT at `34c32d5ae282bb260e7133294e4cbf2f2fa8cd76` or
+later. Existing performance limitations, including PERF081, are unchanged.
+
 ## Selected Editor execution model
 
 The Editor distribution and launch model is recorded in
@@ -112,7 +124,14 @@ Launch ProtosEdit from the repository root:
     bin/pedit README.md
     bin/pedit --mouse=none README.md
     bin/pedit --mouse=buttons README.md
+    bin/pedit --caret=bar README.md
     bin/pedit --help
+
+The launcher grants Filesystem access to one physical root, Entropy,
+the independent Timing used for chooser double clicks, cooperative
+interruption and the terminal libraries, all before `Main`. It passes the
+same root after `Main` as `--location-root`, display metadata that grants
+nothing. Clipboard access follows the existing WAYLAND_DISPLAY policy.
 
 Add the repository's bin directory to PATH to use pedit from any
 working directory.

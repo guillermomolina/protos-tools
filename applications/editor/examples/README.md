@@ -11,4 +11,5 @@ integration is required.
 
 `file-chooser.protos` is an ordinary runnable source fixture for the
 [FileChooser tutorial](../tutorials/06-file-chooser.md).
-Use copies in a nested authorized workspace.
+Use copies in a nested authorized workspace. The tutorial also uses it as
+an occupied Save As destination to show collision correction.

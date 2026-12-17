@@ -16,12 +16,16 @@
 
 //! Pure, deterministic parsing of the Editor's guest arguments.
 //!
-//!     Main [--clipboard-socket=<path> --clipboard-seat=<name>] [--] [relative-file]
+//!     Main [--clipboard-socket=<path> --clipboard-seat=<name>]
+//!          [--mouse=<profile>] [--caret=<preference>]
+//!          [--location-root=<absolute path>] [--] [relative-file]
 //!     Main --help
 //!
 //! Host options are consumed by the Protos launcher before the Main entry.
 //! Anything after Main, including text that looks like a host option, is an
-//! ordinary guest argument and never grants or asserts authority.
+//! ordinary guest argument and never grants or asserts authority. In
+//! particular `--location-root` is caller-asserted display metadata for the
+//! file chooser, never a Filesystem grant.
 
 Paths: import("std:io/paths")
 Document: import("./Document.protos")
@@ -29,6 +33,11 @@ Document: import("./Document.protos")
 socketOption: "--clipboard-socket="
 seatOption: "--clipboard-seat="
 mouseOption: "--mouse="
+caretOption: "--caret="
+locationOption: "--location-root="
+
+/// The inclusive UTF-8 bound of a chooser location.
+locationLimit: 1048576
 
 // True when `text` begins with `prefix`, compared scalar by scalar.
 startsWith: (text, prefix) => {
@@ -57,6 +66,19 @@ validSocket: (text) => {
     valid
 }
 
+// A caller-asserted absolute Linux display location: a leading slash, no
+// NUL and at most the public location bound. It is kept exactly as given,
+// never trimmed, normalized or parsed as a portable Path.
+validLocation: (text) => {
+    valid: startsWith(text, "/")
+    index: 0
+    while(valid && (index < text.size())) {
+        if(text[index] == "\u{0}") { valid = false }
+        index = index + 1
+    }
+    valid && (Encoding.UTF8.encode(text).size() <= locationLimit)
+}
+
 // Answers the parsed Path or null when `text` is not a nonempty portable
 // relative path. Paths.parse rejects absolute, `.`, `..`, backslash, colon
 // (drive and UNC syntax), NUL and empty components without normalizing.
@@ -75,7 +97,7 @@ relativePath: (text) => {
 
 /// Parses the guest argument Array `args`. Answers a fresh frozen record with
 /// `help`, `file` (text), `path` (Path or null), `socket`, `seat`,
-/// `mouse`, `keys` and `error`
+/// `mouse`, `keys`, `caret`, `locationRoot` (raw text or null) and `error`
 /// (null or a one-line diagnostic). No argument is trimmed or normalized.
 parse: (args) => {
     help: false
@@ -84,6 +106,8 @@ parse: (args) => {
     socket: null
     seat: null
     mouse: null
+    caret: null
+    locationRoot: null
     error: null
     operands: false
     for(argument in args) {
@@ -126,7 +150,29 @@ parse: (args) => {
                                         }
                                     }
                                 } else {
-                                    error = "unknown option: " + argument
+                                    if(startsWith(argument, caretOption)) {
+                                        if(caret !== null) {
+                                            error = "repeated option: --caret"
+                                        } else {
+                                            caret = suffix(argument, caretOption.size())
+                                            if((caret != "barUnderline") && (caret != "bar") && (caret != "blinkingBar")) {
+                                                error = "--caret must be barUnderline, bar or blinkingBar"
+                                            }
+                                        }
+                                    } else {
+                                        if(startsWith(argument, locationOption)) {
+                                            if(locationRoot !== null) {
+                                                error = "repeated option: --location-root"
+                                            } else {
+                                                locationRoot = suffix(argument, locationOption.size())
+                                                if(!validLocation(locationRoot)) {
+                                                    error = "--location-root must be an absolute path without NUL within 1 MiB"
+                                                }
+                                            }
+                                        } else {
+                                            error = "unknown option: " + argument
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -155,6 +201,7 @@ parse: (args) => {
         }
     }
     if(mouse === null) { mouse = "drag" }
+    if(caret === null) { caret = "barUnderline" }
     keys: "desktop"
     if(mouse != "drag") { keys = "basic" }
     {
@@ -165,6 +212,8 @@ parse: (args) => {
         seat: seat
         mouse: mouse
         keys: keys
+        caret: caret
+        locationRoot: locationRoot
         error: error
     }.freeze()
 }
@@ -172,7 +221,7 @@ parse: (args) => {
 /// Answers null when the parsed arguments can run with the bootstrap
 /// authority described by `hasFilesystem`, or a one-line diagnostic. An
 /// initial file needs an explicit Filesystem grant; unused Filesystem or
-/// Entropy grants are valid.
+/// Entropy grants are valid. A location root never counts as authority.
 authorityProblem: (parsed, hasFilesystem) => {
     problem: null
     if((parsed.path !== null) && !hasFilesystem) {
@@ -194,12 +243,19 @@ helpLines: Array(
     "  --mouse=drag                Drag mouse and desktop keys (default).",
     "  --mouse=buttons             Button mouse and basic keys.",
     "  --mouse=none                Keyboard-only, basic keys.",
+    "  --caret=barUnderline        Steady bar caret, best-effort underline (default).",
+    "  --caret=bar                 Steady bar caret.",
+    "  --caret=blinkingBar         Blinking bar caret.",
+    "                              Overwrite mode always uses a block caret.",
+    "  --location-root=<path>      Absolute location shown for the filesystem root.",
+    "                              Display only: it grants no filesystem access.",
     "  --                          End of options; the next argument is the file.",
     "",
     "The file is a portable relative path inside the --allow-filesystem root.",
-    "Host options such as --allow-filesystem, --allow-entropy and",
-    "--cooperative-interrupt must precede Main; after Main they are ordinary",
-    "arguments and grant nothing.",
+    "Host options such as --allow-filesystem, --allow-entropy, --allow-timing",
+    "and --cooperative-interrupt must precede Main; after Main they are",
+    "ordinary arguments and grant nothing. --allow-timing enables double-click",
+    "activation (400 ms) in the file chooser.",
     "",
     "Press Escape inside the Editor to open the command menu."
 ).freeze()

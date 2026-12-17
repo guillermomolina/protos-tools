@@ -38,6 +38,10 @@ Desktop: import("./Desktop.protos")
 
 /// One owned Screen, one borrowed public desktop and one event loop.
 /// Requests are processed only after the presentation guard is released.
+/// With an explicit Timing grant, each received event is sampled once, as
+/// soon as it is available and before dispatch; null polls are not sampled.
+/// Without Timing the sample is null and the desktop treats every click as
+/// a single click.
 loop: (screen, app) => {
     ui: Desktop.create(screen, app)
     stale: true
@@ -50,7 +54,12 @@ loop: (screen, app) => {
         if(app.clipboard !== null) { app.clipboard.poll() }
         event: readEvent.future().value()
         if(event !== null) {
-            Controller.dispatch(screen, app, ui, event)
+            observedAt: null
+            if(app.timing !== null) {
+                observedAt = app.timing.monotonicNanoseconds()
+            }
+            Controller.dispatch(screen, app, ui, event,
+                observedAt: observedAt)
             stale = true
         }
     }
@@ -134,8 +143,10 @@ write: (writer, lines) => {
 named: (lines) => Arrays.map(lines, (text) => "pedit: " + text)
 
 /// Runs the Editor. `options` carries `args` (process.args()), `process`,
-/// `hasFilesystem`/`hasEntropy` (whether the bootstrap slot exists) and the
-/// capabilities `filesystem`/`entropy` (null when the slot is absent).
+/// `hasFilesystem`/`hasEntropy`/`hasTiming` (whether the bootstrap slot
+/// exists) and the capabilities `filesystem`/`entropy`/`timing` (null when
+/// the slot is absent). The location root is display metadata, kept only
+/// when Filesystem authority exists; it never grants anything.
 /// Invalid arguments and initial-open failures are reported on stderr and
 /// fail ordinarily, before any terminal or Clipboard is acquired.
 run: (options) => {
@@ -160,6 +171,8 @@ run: (options) => {
             initialSession = initial(Persistence.files, options.filesystem,
                 parsed.path, (lines) => write(errors(), named(lines)))
         }
+        locationRoot: null
+        if(options.hasFilesystem) { locationRoot = parsed.locationRoot }
         app: {
             documents: Array(initialSession)
             session: initialSession
@@ -170,6 +183,9 @@ run: (options) => {
             fs: options.filesystem
             entropy: options.entropy
             io: Persistence.files
+            timing: options.timing
+            locationRoot: locationRoot
+            caret: parsed.caret
             running: true
         }
         openClipboard: null
@@ -177,8 +193,11 @@ run: (options) => {
             openClipboard = () => Clipboard.openWayland(parsed.socket, parsed.seat, "readWrite", 1048576, 1000)
         }
         hold(app, () => Screen.openControlling(
-            mouse: parsed.mouse, keys: parsed.keys,
-            colorPairs: Terminal.colorPairs()),
+            mouse: parsed.mouse,
+            keys: parsed.keys,
+            colorPairs: Terminal.colorPairs(),
+            cursor: "managed",
+            editingKeys: true),
             openClipboard,
             (screen) => loop(screen, app),
             (lines) => write(errors(), named(lines)))

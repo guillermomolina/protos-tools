@@ -53,6 +53,13 @@ Current widget development and focal acceptance use Protos Native
 0.4.297-SNAPSHOT. I215 was integrated at product revision
 `cea1864f6fe074290f05809a879826ac1cd8c483`.
 
+Managed cursor publication, Insert/Overwrite editing, rich single-line
+fields, chooser location metadata and timed chooser activation require
+I216. The minimum compatible implementation is Protos 0.4.299-SNAPSHOT
+(specification 0.1.532) at product revision
+`34c32d5ae282bb260e7133294e4cbf2f2fa8cd76`. Earlier runtimes lack these
+public contracts and cannot run the current sources.
+
 The preceding 0.2.0 release used Native 0.4.295-SNAPSHOT. Its exact
 installed product revision was not captured. PERF081 tracks the known
 long-line performance limitation independently. Neither a version string
@@ -76,13 +83,19 @@ From the repository root:
     bin/pedit README.md
     bin/pedit --mouse=none README.md
     bin/pedit --mouse=buttons README.md
+    bin/pedit --caret=blinkingBar README.md
     bin/pedit --help
 
 For use from any directory, add the repository's bin directory to PATH.
 
 The script grants access to the requested document's parent directory,
 or the current directory when no document is supplied. It requests
-reinforced Filesystem access, Entropy and the required terminal libraries.
+reinforced Filesystem access, Entropy, the independent monotonic Timing
+used for chooser double-click activation and the required terminal
+libraries. It passes the same physical root after `Main` as
+`--location-root`, so the file chooser can show absolute locations; that
+argument is display metadata and grants nothing. Directory and file names
+ending in newline characters are preserved exactly.
 
 The launcher asserts the ordinary-access profile on behalf of its
 operator. Use it only when the conditions described under Safe saving
@@ -130,6 +143,14 @@ protos run \
 `example.protos` is relative to the authorized directory, not to the
 current directory.
 
+Optional host grant, before `Main`: `--allow-timing` supplies the monotonic
+samples the desktop needs to recognise a chooser double click (400 ms).
+Without it every click is a single click; keyboard operation is unchanged.
+Optional display metadata, after `Main`:
+`--location-root=/path/to/authorized-directory` shows absolute locations in
+the chooser. It must be the absolute path you granted; it is never checked
+against, and never extends, the Filesystem grant.
+
 Optional clipboard: add these arguments after `Main`:
 
 ```text
@@ -145,7 +166,9 @@ error (after restoring the terminal); it never continues silently without it.
 ### Arguments
 
 ```text
-Main [--mouse=drag|buttons|none] [--clipboard-socket=<path> --clipboard-seat=<name>] [--] [relative-file]
+Main [--mouse=drag|buttons|none] [--caret=barUnderline|bar|blinkingBar]
+     [--location-root=<absolute path>]
+     [--clipboard-socket=<path> --clipboard-seat=<name>] [--] [relative-file]
 Main --help
 ```
 
@@ -157,13 +180,49 @@ Main --help
   selects button reports and basic keys; `none` selects keyboard-only basic
   input. Profiles are explicit, not automatic downgrades. All commands are
   reachable without function keys or mouse input.
+- `--caret=barUnderline` (default) requests a steady native bar caret with
+  a best-effort underline; `bar` a steady bar; `blinkingBar` a blinking
+  bar. Overwrite always uses a steady block. Without native shapes the
+  Screen hides the terminal cursor and reverses the target cell instead;
+  the bar preferences are then indistinguishable. The application never
+  draws a caret itself.
+- `--location-root=<path>` is caller-asserted display metadata: an absolute
+  path beginning with `/`, without NUL, at most 1 MiB of UTF-8. It is kept
+  exactly (no trimming or normalization) and ignored without a Filesystem
+  grant.
 - `--` ends the options.
 - Unknown and repeated options are rejected. Socket and seat go together;
   the socket is 1 to 107 UTF-8 octets without NUL; the seat is nonempty.
 - Invalid arguments print a diagnostic on standard error and the run fails
   ordinarily (status 1) before any terminal is acquired.
-- Host options written after `Main` (for example `--allow-entropy`) are
-  ordinary Editor arguments: they grant nothing and are rejected as unknown.
+- Host options written after `Main` (for example `--allow-entropy` or
+  `--allow-timing`) are ordinary Editor arguments: they grant nothing and
+  are rejected as unknown.
+
+## Insert, Overwrite and the caret
+
+Document editors start in Insert mode. **Insert** toggles Overwrite when the
+terminal reports the key (desktop editing keys are requested but optional).
+Overwrite replaces the grapheme under the caret, never a line terminator,
+and never the following grapheme when the typed text joins the previous
+one. A selection is always replaced as a whole. Enter, Tab and explicit
+Paste always insert. Each document window keeps its own mode; switching
+documents does not change it. Multiline editors show `INS` or `OVR`;
+single-line fields show their mode only through the caret shape.
+
+The desktop computes a logical cursor descriptor (row, column, style) or
+none; the application publishes it once per frame and the Screen alone
+turns it into terminal output. A menu, unfit geometry, an incompatible
+pointer capture or a passive overlay such as a confirmation presents no
+cursor. An interactive overlay may own its own cursor: a focused rich
+TextBox in a prompt or the file chooser shows its caret while the covered
+document editor contributes none. Terminals with native cursor shapes
+receive a positioned, visible cursor and a shape request; otherwise the
+cursor stays hidden and the target cell is shown in reverse video. Native
+underline is optional and never imitated. Quit, error and Ctrl+C request
+normal cursor visibility again. What a particular terminal, for example
+Konsole, actually draws is a separate visual acceptance, not something the
+Editor or its automated tests establish.
 
 ## Commands and desktop layout
 
@@ -218,16 +277,30 @@ It contains the current Location, an Up button, a Files ListBox, a
 single-line Unicode Name TextBox, a diagnostic area and ordinary action
 and Cancel buttons.
 
-Location is relative to the explicitly authorized Filesystem root.
-The displayed `/` denotes that root, not unrestricted access to the
-host filesystem.
+Without location metadata, Location shows the directory relative to the
+explicitly authorized Filesystem root, with `.` for the root itself,
+followed by `(absolute unavailable)`, for example `. (absolute
+unavailable)` or `examples (absolute unavailable)`. The Editor never
+presents `/` or any other invented absolute path for the root. With
+`--location-root` (always supplied by `bin/pedit`) Location shows the
+caller-supplied absolute path of the current directory verbatim, fitted to
+the available width. When a directory name cannot be shown honestly as a
+Linux path, or the result would exceed 1 MiB, the absolute location is
+reported as unavailable rather than truncated or fabricated. Location is presentation only: opening,
+listing and publishing always use the granted portable path.
+
+Open starts in the directory of the active document, or at the root for an
+untitled document or an empty desktop, with an empty Name. Save As starts in
+the directory of the document being saved, with its exact file name in
+Name; untitled documents start at the root with an empty Name.
 
 - Type an exact relative filename in Name and press Enter to submit it.
 - Type a relative directory name followed by one `/` and press Enter
   to navigate into that directory.
 - Select an eligible directory or regular file in Files to copy its
   exact name into Name. Directories include the trailing navigation marker.
-- Activate an eligible list entry with Enter, or use the action button.
+- Activate an eligible list entry with Enter, a double click within 400 ms
+  (requires the host `--allow-timing` grant), or the action button.
 - Up navigates to the parent directory and is disabled at the root.
 - Escape, Cancel and the visible title close control cancel the chooser.
 
@@ -254,8 +327,20 @@ slash is a navigation marker, not a filename component.
 Open of an already open exact path activates its existing document.
 A missing file may create a named in-memory document; it does not
 publish anything until Save. Save As initially proposes the document's
-current relative path, or an empty Name for an untitled document.
+file name in its own directory, or an empty Name for an untitled document.
 Publication remains exclusive: an existing destination is never replaced.
+When the destination already exists, or is open in another document, the
+chooser stays open with the same directory, listing, Name and selection and
+shows why nothing was saved. Correct the Name and press Enter to retry
+explicitly, or cancel. Nothing is retried automatically. If Filesystem or
+Entropy authority is no longer available when Save As is accepted, the
+chooser closes with `Cancelled: required authority unavailable` and nothing
+is published; a missing grant never keeps the dialog as a correctable
+refusal. A publication that committed stays committed even if completion or
+cleanup then reports a diagnostic; a cancelled publication or uncertain
+cleanup ends the request instead of offering a retry. A Save As that
+continues a Close, Reload or Quit keeps that continuation through the
+correction, and is cancelled if the document text changes meanwhile.
 
 See the [FileChooser tutorial](tutorials/06-file-chooser.md) for a
 complete keyboard and mouse walkthrough.
@@ -265,7 +350,17 @@ complete keyboard and mouse walkthrough.
 A dirty Close or Reload asks **Save / Discard / Cancel** when saving is
 available; otherwise only **Cancel / Discard**. Escape cancels. Save of an
 untitled document opens the Save As chooser. Prompts bind the exact target document;
-Enter confirms a fitting prompt and Escape cancels. An unfit overlay remains
+Find, Go to line and Replace show real buttons (Find / Go To / Replace,
+Replace All, and Cancel) usable with the keyboard and the mouse; Enter
+activates the default action or the focused button, Escape cancels, and
+Tab and Shift+Tab move between fields and buttons. Their fields are rich
+single-line fields with selection, Undo and Redo. A value
+containing a line break or exceeding 1 MiB is refused when confirmed and
+stays in the field for correction. Find and Replace offer the document's
+committed search history: Down opens it, Enter recalls an entry without
+confirming the prompt, Escape closes it unchanged and Tab closes it and
+moves on. Only confirmed, nonempty searches are recorded, at most 128
+entries and 4 MiB per document; the history is never saved or shared. An unfit overlay remains
 exclusive: background keys and pointer input do not activate other documents.
 Resize to recover the same prompt; cancellation is available only through the
 visible admitted affordance when the overlay cannot fit.
@@ -294,10 +389,12 @@ All authority comes from explicit host options before `Main`:
 | Saving files | `--allow-filesystem=<dir> --filesystem-mode=reinforced --assure-filesystem-ordinary-access-profile --allow-entropy` |
 | Clipboard | `libc` grant plus the two `--clipboard-*` Editor arguments |
 | Ctrl+C | `--cooperative-interrupt` |
+| Chooser double click | `--allow-timing` (independent; never inferred from Clock) |
 
 An initial file requires a Filesystem grant. Grants the Editor does not use
 are harmless. Without Filesystem and Entropy, Save and Save As are shown as
-unavailable; the Editor still works in memory.
+unavailable; the Editor still works in memory. `--location-root` is not
+authority.
 
 ## Limits
 
@@ -312,7 +409,7 @@ unavailable; the Editor still works in memory.
 - Every byte is kept exactly: byte order marks (including several U+FEFF in
   a row), CR, LF, CRLF, tabs and the presence or absence of a final line
   terminator. Text is never normalized.
-- One authorized filesystem root; no regex, Replace All, autosave, persisted
+- One authorized filesystem root; no regex, autosave, persisted
   desktop sessions, plugins, shared editable views or docking.
 
 ## Safe saving

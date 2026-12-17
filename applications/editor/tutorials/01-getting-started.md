@@ -44,6 +44,13 @@ and Entropy, Save is disabled and dirty confirmation offers Cancel
 (focused first) and Discard. Press Tab and Enter to discard each chosen dirty
 document, or Escape to cancel Quit without discarding any document.
 
+The caret is a steady bar (with an underline where the terminal supports
+it). Press **Insert**, when your terminal reports it, to switch to Overwrite:
+the caret becomes a block and the status line shows `OVR` instead of `INS`.
+Choose another caret with `--caret=bar` or `--caret=blinkingBar` after
+Main. The terminal may not support every shape; the Editor never draws a
+caret of its own.
+
 For keyboard-only input add `--mouse=none` after Main. The default drag
 profile supports mouse dragging and desktop function keys; `--mouse=buttons`
 selects buttons and basic keys. Every command remains reachable through menus.
@@ -66,10 +73,17 @@ exits with status 1: `opening a file requires a host --allow-filesystem grant`.
 
 ```sh
 protos run Main --allow-entropy
+protos run Main --allow-timing
 ```
 
-exits with status 1: after `Main`, host options are ordinary Editor arguments
-and grant nothing.
+exit with status 1: after `Main`, host options are ordinary Editor arguments
+and grant nothing. `--allow-timing` belongs before `Main`.
+
+```sh
+protos run Main --caret=block
+```
+
+exits with status 1: the caret is `barUnderline`, `bar` or `blinkingBar`.
 
 ```sh
 protos run Main

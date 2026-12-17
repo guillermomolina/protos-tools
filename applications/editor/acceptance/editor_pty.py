@@ -42,6 +42,9 @@ Evidence is kept distinct:
 * Effects: file contents checked from the host after the process ended.
 * Process result: exit status.
 * Terminal restoration: termios attributes before and after.
+* Managed cursor: the physical cursor cell observed by libvterm, kept
+  distinct from emitted cursor-shape requests (DECSCUSR) in the raw PTY
+  bytes, which show what was requested, not what a real terminal drew.
 
 Timeouts only detect hangs. Short pauses after Escape are transport (so the
 terminal library sees a lone Escape), never proof that an action finished.
@@ -143,8 +146,24 @@ MENU_HEADINGS = (
     "File", "Edit", "Search", "View", "Window", "Help"
 )
 
-PROMPT_HINT = "Enter confirms; Escape cancels"
+# Each single-line prompt is identified by its exact button row; no
+# instruction text is shown.
+PROMPT_BUTTONS = {
+    "Find": ["Find", "Cancel"],
+    "Replace": ["Replace", "Replace All", "Cancel"],
+    "Go to line": ["Go To", "Cancel"],
+}
 SMALL_WARNING = "! Terminal too small; enlarge it"
+
+# The multiline EditorView may lead the status line with its INS/OVR mode
+# indicator; the semantic status follows it.
+MODE_INDICATOR = re.compile(r"^(?:INS|OVR)(?:\s*\|)?\s+")
+
+
+def status_line(rows):
+    """The last row without a leading INS/OVR mode indicator."""
+    return MODE_INDICATOR.sub("", rows[-1], count=1)
+
 
 STATUS_PREFIX = re.compile(
     r"^(?:Saved|New|Clean|MODIFIED) \| "
@@ -162,6 +181,7 @@ SELECTED_BACKGROUND = ("indexed", 24)
 SELECTED_FOREGROUND = ("indexed", 231)
 SELECTED_MNEMONIC = ("indexed", 222)
 SELECTED_DISABLED = ("indexed", 152)
+SELECTED_DISABLED_MNEMONIC = ("indexed", 186)
 ACTIVE_BACKGROUND = ("indexed", 240)
 ACTIVE_FOREGROUND = ("indexed", 254)
 INACTIVE_TITLE_FOREGROUND = ("indexed", 146)
@@ -180,8 +200,7 @@ PROMPT_TITLES = (
     "Open file",
     "Save As",
     "Find",
-    "Replace: find",
-    "Replace with",
+    "Replace",
     "Go to line",
 )
 
@@ -488,7 +507,26 @@ def selected_entry(rows, label, available=None):
             }
         )
 
-        disabled = foregrounds == {SELECTED_DISABLED}
+        mnemonic_column = -1
+        if mnemonic is not None:
+            mnemonic_column = (
+                len(text) - len(text.lstrip())
+                + label.lower().index(mnemonic)
+            )
+
+        disabled = (
+            SELECTED_DISABLED in foregrounds
+            and all(
+                cell.foreground == SELECTED_DISABLED
+                or (
+                    index == mnemonic_column
+                    and cell.foreground
+                    == SELECTED_DISABLED_MNEMONIC
+                )
+                for index, cell in enumerate(face)
+                if cell.text.strip()
+            )
+        )
 
         if available is None:
             return enabled or disabled
@@ -569,6 +607,7 @@ def button_labels(rows):
     valid = {
         "Save As", "Save", "Discard",
         "Cancel", "Reload", "Open", "OK",
+        "Find", "Replace", "Replace All", "Go To",
     }
 
     for line in rows.cells:
@@ -643,7 +682,7 @@ def prompt_region(rows):
             ):
                 return region
 
-        elif any(PROMPT_HINT in row for row in region):
+        elif button_labels(region) == PROMPT_BUTTONS[title]:
             return region
 
     return ()
@@ -670,7 +709,7 @@ def editing(rows):
             for row in rows
         )
         and (
-            STATUS_PREFIX.match(rows[-1]) is not None
+            STATUS_PREFIX.match(status_line(rows)) is not None
             or rows[-1].strip() == "No documents"
         )
     )
@@ -680,8 +719,8 @@ def saved_state(rows, name):
     return (
         editing(rows)
         and active_tab(rows, name)
-        and rows[-1].startswith("Saved | ")
-        and rows[-1].rstrip().endswith(" | Saved " + name)
+        and status_line(rows).startswith("Saved | ")
+        and status_line(rows).rstrip().endswith(" | Saved " + name)
     )
 
 
@@ -714,6 +753,8 @@ class Keys:
     def __init__(self, term):
         self.term = term
         self.problem = None
+        self.civis = self.cnorm = None
+        self.shapes = False
         self.map = {"escape": b"\x1b", "enter": b"\r", "tab": b"\t"}
         master, slave = pty.openpty()
         try:
@@ -726,6 +767,17 @@ class Keys:
                     self.problem = "terminfo %s lacks %s" % (term, capability)
                     return
                 self.map[name] = value
+            insert = curses.tigetstr("kich1")
+            if insert:
+                self.map["insert"] = insert
+            # Cursor visibility requests of this terminal type, and whether
+            # it declares native cursor shapes (the extended Ss capability).
+            self.civis = curses.tigetstr("civis")
+            self.cnorm = curses.tigetstr("cnorm")
+            try:
+                self.shapes = bool(curses.tigetstr("Ss"))
+            except curses.error:
+                self.shapes = False
         except curses.error as error:
             self.problem = "terminfo entry %r unavailable: %s" % (term, error)
         finally:
@@ -757,8 +809,9 @@ class Harness:
     # ---- launcher ---------------------------------------------------------
 
     def host(self, libraries=True, fs=None, fs_mode="reinforced", assure=True,
-             entropy=True, interrupt=True):
-        """Host options that precede Main."""
+             entropy=True, interrupt=True, timing=False):
+        """Host options that precede Main. Timing is an independent grant,
+        never implied by another option."""
         argv = [self.options.protos, "run"]
         if interrupt:
             argv.append("--cooperative-interrupt")
@@ -773,6 +826,8 @@ class Harness:
                 argv.append("--assure-filesystem-ordinary-access-profile")
             if entropy:
                 argv.append("--allow-entropy")
+        if timing:
+            argv.append("--allow-timing")
         return argv
 
     def directory(self, name, files=None):
@@ -806,7 +861,7 @@ class Harness:
         finally:
             self.log(name, record, stdout, stderr, b"")
 
-    def interactive(self, name, argv, steps, rows=24, columns=80):
+    def interactive(self, name, argv, steps, rows=24, columns=80, extra_env=None):
         """Runs argv on a new controlling PTY and performs `steps`. Answers a
         record with status, restoration and failure details. Everything
         observed is logged even when a step, the exit wait or the harness
@@ -833,7 +888,8 @@ class Harness:
             before = termios.tcgetattr(slave)
             process = subprocess.Popen(
                 [sys.executable, "-I", "-c", BOOTSTRAP, str(slave)] + argv,
-                cwd=self.package, env=self.environment, pass_fds=(slave,),
+                cwd=self.package, env=dict(self.environment, **(extra_env or {})),
+                pass_fds=(slave,),
                 start_new_session=True, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             session.attach(process)
@@ -847,6 +903,7 @@ class Harness:
                 record["status"] = session.finish(bool(record["error"]), "--cooperative-interrupt" in argv)
             except Failure as failure:
                 record["error"] = (record["error"] + "; " if record["error"] else "") + str(failure)
+            record["termination_offset"] = session.termination_offset
             record["pty_path"] = os.path.join(base, "pty.log")
             return record
         except Exception as error:
@@ -953,6 +1010,10 @@ class PtySession:
             for name in ("pty", "stdout", "stderr", "progress"):
                 self.logs[name] = open(os.path.join(base, name + ".log"), "ab")
             self.eof = set()
+            # Every master-PTY byte in arrival order, for windowed request
+            # evidence correlated with observed frames.
+            self.raw = bytearray()
+            self.termination_offset = None
             self.last_screen = None
             self.process = None
             self.phase = self.observer.received, self.frame()
@@ -1052,6 +1113,7 @@ class PtySession:
             self.logs[name].write(data)
             self.logs[name].flush()
             if name == "pty":
+                self.raw += data
                 self.observer.feed(data)
                 self.snapshot()
 
@@ -1114,7 +1176,7 @@ class PtySession:
         elif pattern == "Cancelled":
             predicate = lambda rows: (
                 editing(rows)
-                and rows[-1].rstrip().endswith(" | Cancelled")
+                and status_line(rows).rstrip().endswith(" | Cancelled")
             )
 
         else:
@@ -1127,7 +1189,7 @@ class PtySession:
                 predicate = lambda rows: (
                     editing(rows)
                     and active_tab(rows, "* a.txt")
-                    and rows[-1].startswith("MODIFIED | ")
+                    and status_line(rows).startswith("MODIFIED | ")
                     and "Not saved" in rows[-1]
                 )
 
@@ -1275,6 +1337,8 @@ def command(name, available=True):
         )
 
         session.boundary("activate " + name)
+        if name == "quit":
+            session.termination_offset = len(session.raw)
         session.send(session.keys["enter"])
 
         if not available:
@@ -1384,6 +1448,7 @@ def resize(rows, columns):
 
 def interrupt(session):
     session.progress("explicit interruption scenario: SIGINT")
+    session.termination_offset = len(session.raw)
     session.signal_group(signal.SIGINT)
 
 
@@ -1544,10 +1609,16 @@ def scenarios(h):
 
     def save_as_occupied():
         d = h.directory("save-as-occupied", {"a.txt": b"one", "b.txt": b"keep"})
+        # TOOL022: the recoverable collision keeps the exact Save As dialog
+        # with its diagnostic; Escape cancels it before the original Quit.
         result = h.interactive("save-as-occupied", h.host(fs=d) + ["Main", "a.txt"],
                                [ready, text("2"), command("saveAs"), expect(rb"Save As")]
                                + replace_prompt_text("b.txt")
-                               + [expect(rb"Not saved"), QUIT, CONFIRM, DISCARD])
+                               + [chooser_diagnostic("Save As", "Not saved"),
+                                  expect_chooser_name("Save As", "b.txt",
+                                                      mode="ready"),
+                                  keys("escape"), expect("Cancelled"),
+                                  QUIT, CONFIRM, DISCARD])
         ended(result)
         check(read(d, "b.txt") == b"keep", "occupied destination replaced")
         check(read(d, "a.txt") == b"one", "source changed")
@@ -1793,9 +1864,9 @@ def scenarios(h):
             )
         return step
 
-    def desktop_expect(predicate, description):
+    def desktop_expect(predicate, description, mode="transition"):
         def step(session):
-            session.wait(predicate, description)
+            session.wait(predicate, description, mode=mode)
         return step
 
     def desktop_status(fragment):
@@ -1850,7 +1921,7 @@ def scenarios(h):
     def desktop_saved(filename):
         return desktop_expect(
             lambda rows: active_tab(rows, filename)
-            and rows[-1].startswith("Saved | ")
+            and status_line(rows).startswith("Saved | ")
             and ("Saved " + filename) in rows[-1],
             "saved document and clean active tab: " + filename,
         )
@@ -2864,33 +2935,61 @@ def scenarios(h):
     # effects, never application-internal widget inspection.
     # ------------------------------------------------------------
 
-    def chooser_at(rows, title, location):
+    # Rich FileChooser Location witnesses. Without location metadata the
+    # chooser shows the portable relative directory (`.` for the granted
+    # root) followed by "(absolute unavailable)"; it never invents `/` or
+    # any absolute root. With metadata it shows the caller-supplied
+    # absolute location verbatim. Geometry must be wide enough for the
+    # complete expected text; truncation is never accepted here.
+    UNAVAILABLE = "(absolute unavailable)"
+
+    def location_text(rows, title):
         region = overlay_region(rows, title)
 
         if not region:
-            return False
+            return None
 
         if button_labels(region) != [
             "Open" if title == "Open file" else "Save As",
             "Cancel",
         ]:
+            return None
+
+        shown = [
+            row.split("Location: ", 1)[1].rstrip("│ ")
+            for row in region
+            if "Location: " in row
+        ]
+
+        return shown[0] if len(shown) == 1 else None
+
+    def chooser_at(rows, title, location, absolute=False):
+        shown = location_text(rows, title)
+
+        if shown is None:
             return False
 
-        return any(
-            row.strip("│ ").endswith(
-                "Location: " + location
-            )
-            for row in region
+        if absolute:
+            return shown == location
+
+        relative = location or "."
+
+        return (
+            shown.endswith(" " + UNAVAILABLE)
+            and shown[:-len(UNAVAILABLE)].rstrip() == relative
         )
 
-    def expect_chooser(title, location):
+    def expect_chooser(title, location, absolute=False,
+                       mode="transition"):
         return desktop_expect(
             lambda rows: chooser_at(
-                rows, title, location
+                rows, title, location, absolute
             ),
-            "chooser %s at %s" % (
-                title, location
+            "chooser %s at %s%s" % (
+                title, location,
+                "" if absolute else " " + UNAVAILABLE,
             ),
+            mode=mode,
         )
 
     def chooser_geometry(rows, title):
@@ -2943,12 +3042,13 @@ def scenarios(h):
 
         return field.strip() == value
 
-    def expect_chooser_name(title, value):
+    def expect_chooser_name(title, value, mode="transition"):
         return desktop_expect(
             lambda rows: chooser_name_is(
                 rows, title, value
             ),
             "chooser Name is " + repr(value),
+            mode=mode,
         )
 
     def chooser_diagnostic(title, message):
@@ -3245,7 +3345,7 @@ def scenarios(h):
             desktop_ready("a.txt"),
 
             command("open"),
-            expect_chooser("Open file", "/"),
+            expect_chooser("Open file", "."),
 
             # The initial focus belongs to Name.
             text("examples/"),
@@ -3305,7 +3405,7 @@ def scenarios(h):
             desktop_ready("a.txt"),
 
             command("open"),
-            expect_chooser("Open file", "/"),
+            expect_chooser("Open file", "."),
 
             chooser_click_entry(
                 "Open file", "examples/"
@@ -3325,7 +3425,7 @@ def scenarios(h):
 
             chooser_click_up("Open file"),
 
-            expect_chooser("Open file", "/"),
+            expect_chooser("Open file", "."),
 
             chooser_click_entry(
                 "Open file", "examples/"
@@ -3395,7 +3495,7 @@ def scenarios(h):
 
             command("saveAs"),
 
-            expect_chooser("Save As", "/"),
+            expect_chooser("Save As", "."),
 
             # Save As starts with the existing
             # exact relative filename.
@@ -3451,7 +3551,7 @@ def scenarios(h):
             desktop_ready("a.txt"),
 
             command("open"),
-            expect_chooser("Open file", "/"),
+            expect_chooser("Open file", "."),
 
             text("../"),
             keys("enter"),
@@ -3476,7 +3576,7 @@ def scenarios(h):
             # previously admitted location and Name.
             lambda session: check(
                 chooser_at(
-                    session.frame(), "Open file", "/"
+                    session.frame(), "Open file", "."
                 ),
                 "failed navigation changed directory",
             ),
@@ -3528,7 +3628,7 @@ def scenarios(h):
             desktop_ready("a.txt"),
 
             command("open"),
-            expect_chooser("Open file", "/"),
+            expect_chooser("Open file", "."),
 
             # The listing is not authority. Even a
             # valid typed Path must undergo the
@@ -3616,7 +3716,7 @@ def scenarios(h):
             desktop_ready("a.txt"),
 
             command("open"),
-            expect_chooser("Open file", "/"),
+            expect_chooser("Open file", "."),
 
             text("examples/"),
             keys("enter"),
@@ -3663,6 +3763,874 @@ def scenarios(h):
 
         ended(result)
         verify_chooser_fixture(directory)
+
+    # ------------------------------------------------------------
+    # TOOL022: managed cursor, rich editing, prompts, chooser
+    # directories, launcher location, Save As recovery and timing.
+    # Physical cursor cells are observed through libvterm. Cursor
+    # shape is evidenced only by emitted DECSCUSR requests, which
+    # show what was requested, never what a real terminal drew.
+    # ------------------------------------------------------------
+
+    shape_request = re.compile(rb"\x1b\[([0-6]) q")
+
+    # Native DECSCUSR codes requested for each logical caret style.
+    # Overwrite must be a steady block (2); a blinking block is not
+    # acceptable evidence of steady Overwrite.
+    SHAPE_CODES = {"barUnderline": 6, "bar": 6, "blinkingBar": 5, "block": 2}
+
+    def raw_output(result):
+        with open(result["pty_path"], "rb") as handle:
+            return handle.read()
+
+    def shape_requests(result):
+        """Every shape request of the whole transcript: a diagnostic
+        summary only, never transition evidence."""
+        return [
+            int(match.group(1))
+            for match in shape_request.finditer(raw_output(result))
+        ]
+
+    def requires_visibility_capabilities():
+        if not (h.keys.civis and h.keys.cnorm):
+            raise NotRun("terminfo %s lacks civis/cnorm; cursor visibility "
+                         "requests are unobservable" % h.options.term)
+
+    def cursor_restored(result):
+        """Requested visibility restoration after termination."""
+        data = raw_output(result)
+        offset = result.get("termination_offset")
+        if offset is None or not 0 <= offset <= len(data):
+            return False
+        if not h.keys.civis or not h.keys.cnorm:
+            return False
+        if data.find(h.keys.civis, 0, offset) < 0:
+            return False
+        restored = data.rfind(h.keys.cnorm)
+        hidden = data.rfind(h.keys.civis)
+        return restored >= offset and restored > hidden
+
+
+    def locate(rows, fragment):
+        found = []
+        for row, line in enumerate(rows.cells):
+            for column in range(len(line) - len(fragment) + 1):
+                if all(
+                    line[column + index].text == scalar
+                    for index, scalar in enumerate(fragment)
+                ):
+                    found.append((row, column))
+        return found
+
+    def requires_insert_key():
+        if "insert" not in h.keys.map:
+            raise NotRun("terminfo %s lacks kich1 (Insert)" % h.options.term)
+
+    def window_codes(window):
+        return [int(m.group(1)) for m in shape_request.finditer(window)]
+
+    def cursor_at(description, send, fragment, offset, style=None,
+                  indicator=None, from_start=False):
+        """Sends input, then waits for the completed frame in which the
+        unique visible ASCII `fragment` is shown with the managed cursor
+        `offset` cells into it. Evidence is taken only from the bytes
+        received since this step's own boundary (or since launch for the
+        initial publication), so unrelated earlier or later requests
+        cannot satisfy it.
+
+        Native shape profile: the libvterm cursor cell must match and, when
+        `style` is given, the last shape request in the window must be its
+        DECSCUSR code. Degraded profile: the expected lead cell must be
+        reversed, the previous reverse mark withdrawn, and no
+        normal-visibility request may appear in the window."""
+        def step(session):
+            start = 0 if from_start else len(session.raw)
+            session.boundary(description)
+            if send is not None:
+                send(session)
+            previous = getattr(session, "reverse_cell", None)
+
+            def predicate(rows):
+                found = locate(rows, fragment)
+                if len(found) != 1:
+                    return False
+                cell = (found[0][0], found[0][1] + offset)
+                if indicator is not None and not any(
+                        indicator in row for row in rows):
+                    return False
+                window = bytes(session.raw[start:])
+                if h.keys.shapes:
+                    if session.observer.cursor_position() != cell:
+                        return False
+                    if send is not None or from_start:
+                        visible = window.rfind(h.keys.cnorm)
+                        hidden = window.rfind(h.keys.civis)
+                        if visible < 0 or visible <= hidden:
+                            return False
+                    if style is not None:
+                        codes = window_codes(window)
+                        if not codes or codes[-1] != SHAPE_CODES[style]:
+                            return False
+                    return True
+                line = rows.cells[cell[0]]
+                if not line[cell[1]].reverse:
+                    return False
+                if previous is not None and previous != cell:
+                    if rows.cells[previous[0]][previous[1]].reverse:
+                        return False
+                if h.keys.cnorm and h.keys.cnorm in window:
+                    return False
+                session.pending_reverse = cell
+                return True
+
+            session.wait(predicate, description,
+                         mode="ready" if send is None else "redraw")
+            if not h.keys.shapes:
+                session.reverse_cell = session.pending_reverse
+        return step
+
+    def cursor_suppressed(description, send, ready_predicate):
+        """Sends input and waits for `ready_predicate`; then requires that
+        no eligible cursor is presented: a hide request in the window
+        (native profile) or withdrawal of the previous reverse mark
+        (degraded profile)."""
+        def step(session):
+            start = len(session.raw)
+            session.boundary(description)
+            send(session)
+            previous = getattr(session, "reverse_cell", None)
+
+            def predicate(rows):
+                if not ready_predicate(rows):
+                    return False
+                window = bytes(session.raw[start:])
+                if h.keys.shapes:
+                    hidden = window.rfind(h.keys.civis)
+                    return hidden >= 0 and window.find(h.keys.cnorm, hidden) < 0
+                return previous is None or not rows.cells[
+                    previous[0]][previous[1]].reverse
+
+            session.wait(predicate, description, mode="redraw")
+            session.reverse_cell = None
+        return step
+
+    def send_text(value):
+        return lambda session: session.send(value.encode("utf-8"))
+
+    def send_keys(*names):
+        def send(session):
+            for name in names:
+                session.send(session.keys[name])
+        return send
+
+    def prompt_open(title):
+        return desktop_expect(
+            lambda rows: bool(prompt_region(rows))
+            and bool(overlay_region(rows, title)),
+            "rich prompt " + title,
+        )
+
+    def profile_detail():
+        if h.keys.shapes:
+            return ("native shape profile: libvterm cursor cells observed; "
+                    "shape and visibility are requested, not observed")
+        return ("degraded profile: reverse lead cells observed with the "
+                "cursor hidden; native steady/blinking shapes are not "
+                "physically demonstrable here")
+
+    def managed_caret_overwrite():
+        requires_insert_key()
+        requires_visibility_capabilities()
+        d = h.directory("managed-caret-overwrite", {"a.txt": b"abc\n"})
+        steps = [
+            ready,
+            cursor_at("initial Insert publication", None, "abc", 0,
+                      style="barUnderline", indicator="INS",
+                      from_start=True),
+            cursor_at("type X", send_text("X"), "Xabc", 1),
+            cursor_at("Insert toggles Overwrite", send_keys("insert"),
+                      "Xabc", 1, style="block", indicator="OVR"),
+            cursor_at("overwrite Y", send_text("Y"), "XYbc", 2),
+            cursor_at("Insert restores Insert", send_keys("insert"),
+                      "XYbc", 2, style="barUnderline", indicator="INS"),
+            cursor_at("insert Z", send_text("Z"), "XYZbc", 3),
+            command("save"),
+            successful_save("a.txt"),
+            QUIT,
+        ]
+        result = h.interactive(
+            "managed-caret-overwrite",
+            h.host(fs=d) + ["Main", "a.txt"], steps)
+        ended(result)
+        check(read(d, "a.txt") == b"XYZbc\n",
+              "overwrite result %r" % read(d, "a.txt"))
+        check(cursor_restored(result),
+              "no hide request followed by a normal-visibility request")
+        return (PASS, profile_detail() + "; transcript shape requests "
+                + repr(sorted(set(shape_requests(result)))))
+
+    def alternative_carets():
+        requires_insert_key()
+        requires_visibility_capabilities()
+        if not h.keys.shapes:
+            raise NotRun("terminfo %s declares no native cursor shapes; the "
+                         "steady/blinking bar distinction is not physically "
+                         "demonstrable (reverse-cell degradation is covered "
+                         "by scenario 49)" % h.options.term)
+        for preference in ("barUnderline", "bar", "blinkingBar"):
+            name = "caret-" + preference
+            d = h.directory(name, {"a.txt": b"abc\n"})
+            result = h.interactive(
+                name,
+                h.host(fs=d) + ["Main", "--caret=" + preference, "a.txt"],
+                [
+                    ready,
+                    cursor_at("initial " + preference, None, "abc", 0,
+                              style=preference, indicator="INS",
+                              from_start=True),
+                    cursor_at("Overwrite block", send_keys("insert"),
+                              "abc", 0, style="block", indicator="OVR"),
+                    cursor_at("restored " + preference, send_keys("insert"),
+                              "abc", 0, style=preference, indicator="INS"),
+                    QUIT,
+                ])
+            ended(result)
+            check(read(d, "a.txt") == b"abc\n", "toggling changed the file")
+            check(cursor_restored(result),
+                  "no normal-visibility request after the final hide")
+        return (PASS, "native shape requests correlated with frames; "
+                "requested, not physically observed")
+
+    def unicode_selection_overwrite():
+        requires_insert_key()
+        original = "éx界\n".encode("utf-8")
+        d = h.directory("unicode-selection-overwrite", {"u.txt": original})
+        steps = [
+            ready,
+            keys("insert"),
+            text("a"),
+            command("mark"),
+            keys("right"),
+            text("Z"),
+            keys("insert"),
+            command("save"),
+            successful_save("u.txt"),
+            QUIT,
+        ]
+        result = h.interactive(
+            "unicode-selection-overwrite",
+            h.host(fs=d) + ["Main", "u.txt"], steps)
+        ended(result)
+        # Overwrite replaced the whole e + U+0301 grapheme; the selection
+        # then took precedence over Overwrite.
+        check(read(d, "u.txt") == "aZ界\n".encode("utf-8"),
+              "Unicode overwrite result %r" % read(d, "u.txt"))
+
+    def replace_all_dialog():
+        requires_visibility_capabilities()
+        d = h.directory("replace-all", {"a.txt": b"ab ab\nab\n"})
+        steps = [
+            ready,
+            # Cancel leaves the document unchanged.
+            command("replace"),
+            prompt_open("Replace"),
+            text("ab"),
+            keys("tab"),
+            text("X"),
+            keys("escape"),
+            expect("Cancelled"),
+            # Field, field, Replace, Replace All: Tab reaches Replace All
+            # and Enter activates the focused button, not the default.
+            command("replace"),
+            prompt_open("Replace"),
+            text("ab"),
+            keys("tab"),
+            text("X"),
+            keys("tab", "tab"),
+            keys("enter"),
+            desktop_status("Replaced 3 matches"),
+            # One edit: a single Undo restores the saved text exactly and
+            # a single Redo reapplies every replacement.
+            command("undo"),
+            desktop_expect(
+                lambda rows: desktop_bar(rows)
+                and status_line(rows).startswith("Saved | "),
+                "one Undo restores the saved text"),
+            command("redo"),
+            desktop_status("MODIFIED"),
+            command("save"),
+            successful_save("a.txt"),
+            QUIT,
+        ]
+        result = h.interactive(
+            "replace-all", h.host(fs=d) + ["Main", "a.txt"], steps,
+            rows=32, columns=100)
+        ended(result)
+        check(read(d, "a.txt") == b"X X\nX\n",
+              "Replace All result %r" % read(d, "a.txt"))
+
+    def rich_prompts():
+        requires_visibility_capabilities()
+        d = h.directory("rich-prompts", {"a.txt": b"one two one\nline2\n"})
+
+        def menu_open(rows):
+            return desktop_bar(rows) and selected_heading(rows, "File")
+
+        steps = [
+            ready,
+            # Focused document editor owns the cursor.
+            cursor_at("document caret", None, "one two one", 0,
+                      from_start=True),
+            # The rich Find field owns it after its unique value.
+            command("find"),
+            prompt_open("Find"),
+            cursor_at("Find field caret", send_text("qz7"), "qz7", 3),
+            keys("escape"),
+            expect("Cancelled"),
+            cursor_at("document caret after cancel", None, "one two one", 0),
+            # A menu is not editable: no cursor is presented.
+            cursor_suppressed("menu suppresses the cursor",
+                              send_keys("escape"), menu_open),
+            keys("escape", "escape"),
+            desktop_expect(editing, "menu closed"),
+            cursor_at("document caret restored", None, "one two one", 0),
+            command("find"),
+            prompt_open("Find"),
+            text("one"),
+            keys("enter"),
+            desktop_status("Found"),
+            command("replace"),
+            prompt_open("Replace"),
+            text("two"),
+            keys("tab"),
+            text("2"),
+            keys("enter"),
+            desktop_status("Replaced one match"),
+            command("gotoLine"),
+            prompt_open("Go to line"),
+            text("2"),
+            keys("enter"),
+            text("L"),
+            command("save"),
+            successful_save("a.txt"),
+            QUIT,
+        ]
+        result = h.interactive(
+            "rich-prompts", h.host(fs=d) + ["Main", "a.txt"], steps,
+            rows=32, columns=100)
+        ended(result)
+        check(read(d, "a.txt") == b"one 2 one\nLline2\n",
+              "prompt edits %r" % read(d, "a.txt"))
+
+    def search_history():
+        d = h.directory("search-history", {"a.txt": b"one two\n"})
+
+        def recalled(rows):
+            region = prompt_region(rows)
+            return (
+                bool(region)
+                and bool(overlay_region(rows, "Find"))
+                and any("two" in row for row in region[1:])
+            )
+
+        steps = [
+            ready,
+            command("find"),
+            prompt_open("Find"),
+            text("two"),
+            keys("enter"),
+            desktop_status("Found"),
+            command("find"),
+            prompt_open("Find"),
+            keys("end"),
+            keys(*["backspace"] * 3),
+            desktop_expect(lambda rows: bool(prompt_region(rows))
+                           and not recalled(rows),
+                           "empty Find field"),
+            keys("down"),
+            keys("enter"),
+            desktop_expect(recalled,
+                           "history recall kept the Find prompt open"),
+            keys("escape"),
+            expect("Cancelled"),
+            QUIT,
+        ]
+        result = h.interactive(
+            "search-history", h.host(fs=d) + ["Main", "a.txt"], steps,
+            rows=32, columns=100)
+        ended(result)
+        check(read(d, "a.txt") == b"one two\n", "search changed the file")
+
+    def chooser_nested_initial():
+        name = "chooser-nested-initial"
+        directory = chooser_fixture(name)
+        steps = [
+            desktop_ready("examples/sample.txt"),
+            command("open"),
+            expect_chooser("Open file", "examples"),
+            expect_chooser_name("Open file", ""),
+            keys("escape"),
+            expect("Cancelled"),
+            command("saveAs"),
+            expect_chooser("Save As", "examples"),
+            expect_chooser_name("Save As", "sample.txt"),
+            keys("escape"),
+            expect("Cancelled"),
+            QUIT,
+        ]
+        result = h.interactive(
+            name, h.host(fs=directory) + ["Main", "examples/sample.txt"],
+            steps, rows=32, columns=100)
+        ended(result)
+        verify_chooser_fixture(directory)
+
+    def launcher_location():
+        launcher = os.path.join(REPOSITORY, "bin", "pedit")
+        environment = {"PROTOS": h.options.protos}
+        base = h.directory("launcher-location")
+        unusual = os.path.join(base, "dir é 界 ")
+        trailing = os.path.join(base, "lf\n")
+        for directory in (unusual, trailing):
+            os.mkdir(directory)
+            with open(os.path.join(directory, "a.txt"), "wb") as handle:
+                handle.write(b"one\n")
+        # The launcher passes its physical root (pwd -P) verbatim.
+        root = os.path.realpath(unusual)
+        # The chooser has bounded geometry even on a wide terminal.
+        columns = max(100, min(400, len(root) + 60))
+
+        def absolute_location_visible(rows):
+            shown = location_text(rows, "Open file")
+            if shown is None or UNAVAILABLE in shown:
+                return False
+            if shown == root.rstrip(" "):
+                return True
+            return (
+                shown.endswith("~")
+                and len(shown[:-1]) >= 20
+                and root.startswith(shown[:-1])
+            )
+
+        result = h.interactive(
+            "launcher-location",
+            ["bash", launcher, os.path.join(unusual, "a.txt")],
+            [
+                desktop_ready("a.txt"),
+                command("open"),
+                desktop_expect(
+                    absolute_location_visible,
+                    "launcher absolute Location or its exact truncated prefix",
+                ),
+                keys("escape"),
+                expect("Cancelled"),
+                text("U"),
+                command("save"),
+                successful_save("a.txt"),
+                QUIT,
+            ],
+            rows=32, columns=columns, extra_env=environment)
+        ended(result)
+        check(read(unusual, "a.txt") == b"Uone\n",
+              "launcher root lost Unicode or the trailing space")
+        check(sorted(os.listdir(unusual)) == ["a.txt"],
+              "unexpected entries in the Unicode directory")
+
+        # A trailing LF in the directory name survives the launcher.
+        result = h.interactive(
+            "launcher-trailing-newline",
+            ["bash", launcher, os.path.join(trailing, "a.txt")],
+            [desktop_ready("a.txt"), text("Z"), command("save"),
+             successful_save("a.txt"), QUIT],
+            rows=32, columns=100, extra_env=environment)
+        ended(result)
+        check(read(trailing, "a.txt") == b"Zone\n",
+              "launcher root lost the trailing newline")
+        check(sorted(os.listdir(base)) == sorted(["dir é 界 ", "lf\n"]),
+              "launcher created an unexpected entry")
+
+    def direct_location_metadata():
+        # Direct Main with explicitly supplied metadata: the location is
+        # caller-asserted display text, joined with portable navigation.
+        name = "direct-location-metadata"
+        directory = chooser_fixture(name)
+        root = "/srv/protos \u00e9"
+        steps = [
+            desktop_ready("a.txt"),
+            command("open"),
+            expect_chooser("Open file", root, absolute=True),
+            text("examples/"),
+            keys("enter"),
+            expect_chooser("Open file", root + "/examples", absolute=True),
+            chooser_click_up("Open file"),
+            expect_chooser("Open file", root, absolute=True),
+            keys("escape"),
+            expect("Cancelled"),
+            QUIT,
+        ]
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + ["Main", "--location-root=" + root, "a.txt"],
+            steps, rows=32, columns=100)
+        ended(result)
+        verify_chooser_fixture(directory)
+
+    def collision_fixture(name):
+        return h.directory(name, {"a.txt": b"one", "b.txt": b"keep"})
+
+    def save_as_collision_retained():
+        d = collision_fixture("save-as-collision-retained")
+        steps = (
+            [ready, text("2"), command("saveAs"), expect(rb"Save As")]
+            + replace_prompt_text("b.txt")
+            + [
+                chooser_diagnostic("Save As", "Not saved"),
+                expect_chooser("Save As", ".", mode="ready"),
+                expect_chooser_name("Save As", "b.txt", mode="ready"),
+                keys("escape"),
+                expect("Cancelled"),
+                QUIT, CONFIRM, DISCARD,
+            ]
+        )
+        result = h.interactive(
+            "save-as-collision-retained",
+            h.host(fs=d) + ["Main", "a.txt"], steps, rows=32, columns=100)
+        ended(result)
+        check(read(d, "b.txt") == b"keep", "occupied destination replaced")
+        check(read(d, "a.txt") == b"one", "source changed")
+        check(sorted(os.listdir(d)) == ["a.txt", "b.txt"],
+              "unexpected staging entry")
+
+    def save_as_corrected_retry():
+        d = collision_fixture("save-as-corrected-retry")
+        steps = (
+            [ready, text("2"), command("saveAs"), expect(rb"Save As")]
+            + replace_prompt_text("b.txt")
+            + [chooser_diagnostic("Save As", "Not saved")]
+            + replace_prompt_text("c.txt")
+            + [successful_save("c.txt"), QUIT]
+        )
+        result = h.interactive(
+            "save-as-corrected-retry",
+            h.host(fs=d) + ["Main", "a.txt"], steps, rows=32, columns=100)
+        ended(result)
+        check(read(d, "a.txt") == b"one", "source changed")
+        check(read(d, "b.txt") == b"keep", "occupied destination replaced")
+        check(read(d, "c.txt") == b"2one", "copy %r" % read(d, "c.txt"))
+        check(sorted(os.listdir(d)) == ["a.txt", "b.txt", "c.txt"],
+              "unexpected staging entry")
+
+    def quit_save_as_collision():
+        files = {"taken.txt": b"old"}
+
+        def quit_to_chooser():
+            return [
+                ready,
+                text("Z"),
+                QUIT,
+                CONFIRM,
+                keys("enter"),
+                expect(rb"Save As"),
+                text("taken.txt"),
+                keys("enter"),
+                chooser_diagnostic("Save As", "Not saved"),
+            ]
+
+        d = h.directory("quit-save-as-retry", files)
+        result = h.interactive(
+            "quit-save-as-retry",
+            h.host(fs=d) + ["Main"],
+            quit_to_chooser()
+            + [keys(*["backspace"] * len("taken.txt")), text("free.txt"),
+               keys("enter")],
+            rows=32, columns=100)
+        ended(result)
+        check(read(d, "taken.txt") == b"old", "occupied destination replaced")
+        check(read(d, "free.txt") == b"Z", "corrected Quit Save As")
+        check(sorted(os.listdir(d)) == ["free.txt", "taken.txt"],
+              "unexpected staging entry")
+
+        d = h.directory("quit-save-as-cancel", files)
+        result = h.interactive(
+            "quit-save-as-cancel",
+            h.host(fs=d) + ["Main"],
+            quit_to_chooser()
+            + [keys("escape"), expect("Cancelled"), QUIT, CONFIRM, DISCARD],
+            rows=32, columns=100)
+        ended(result)
+        check(sorted(os.listdir(d)) == ["taken.txt"],
+              "cancelled Quit published a file")
+
+    def chooser_timed_activation():
+        name = "chooser-timed-activation"
+        directory = chooser_fixture(name)
+        click = chooser_click_entry("Open file", "examples/")
+
+        def first_committed(rows):
+            return (chooser_at(rows, "Open file", ".")
+                    and chooser_name_is(rows, "Open file", "examples/"))
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory, timing=True) + ["Main", "a.txt"],
+            [
+                desktop_ready("a.txt"),
+                command("open"),
+                expect_chooser("Open file", "."),
+                click,
+                # The first click's committed frame: Name chosen, no
+                # navigation. The second click follows immediately.
+                desktop_expect(first_committed,
+                               "first click chose without navigating"),
+                click,
+                expect_chooser("Open file", "examples"),
+                keys("escape"),
+                expect("Cancelled"),
+                QUIT,
+            ],
+            rows=32, columns=100)
+        ended(result)
+        verify_chooser_fixture(directory)
+
+        # Without the Timing grant both clicks only select.
+        name = "chooser-untimed-clicks"
+        directory = chooser_fixture(name)
+
+        def selected_only(rows):
+            return (chooser_at(rows, "Open file", ".")
+                    and chooser_name_is(rows, "Open file", "examples/"))
+
+        def second_click_selects(session):
+            # Reselecting the same row need not redraw. Input is consumed
+            # in order, so the visible focus change of a following Tab
+            # proves the second click was processed; it must not have
+            # navigated.
+            click(session)
+            session.boundary("Tab after second untimed click")
+            session.send(session.keys["tab"])
+            session.wait(
+                lambda rows: not chooser_focus_is(rows, "Open file", "Files")
+                and selected_only(rows),
+                "second untimed click only selected",
+                mode="redraw",
+            )
+
+        result = h.interactive(
+            name,
+            h.host(fs=directory) + ["Main", "a.txt"],
+            [
+                desktop_ready("a.txt"),
+                command("open"),
+                expect_chooser("Open file", "."),
+                click,
+                desktop_expect(selected_only, "first untimed click selected"),
+                second_click_selects,
+                keys("escape"),
+                expect("Cancelled"),
+                QUIT,
+            ],
+            rows=32, columns=100)
+        ended(result)
+        verify_chooser_fixture(directory)
+
+    def rendition(cell):
+        return (cell.foreground, cell.background, cell.reverse)
+
+    def menu_entry(rows, label):
+        """The exact entry `label` inside the cropped open menu, matched
+        like selected_entry (optional textual mnemonic and function-key
+        suffixes, in any state), so Copy never matches System Copy.
+        Answers (mnemonic cell, ordinary label cells)."""
+        region = menu_region(rows)
+        check(bool(region), "no open menu")
+        mnemonic = MENU_MNEMONICS[label]
+        pattern = re.compile(
+            r"^(\s*)" + re.escape(label)
+            + r"(?:\s+\(" + re.escape(mnemonic) + r"\))?"
+            + r"(?:\s+F[0-9]+)?\s*$"
+        )
+        matches = []
+        for line in region.cells[1:-1]:
+            if line[0].text != "│" or line[-1].text != "│":
+                continue
+            face = line[1:-1]
+            match = pattern.fullmatch("".join(cell.text for cell in face))
+            if match:
+                matches.append((face, len(match.group(1))))
+        check(len(matches) == 1, "menu entry not unique: " + label)
+        face, start = matches[0]
+        cells = face[start:start + len(label)]
+        accent = label.lower().index(mnemonic)
+        ordinary = [cell for index, cell in enumerate(cells)
+                    if index != accent and cell.text.strip()]
+        return cells[accent], ordinary
+
+    def disabled_mnemonic():
+        d = h.directory("disabled-mnemonic", {"a.txt": b"abc\n"})
+
+        def open_edit(session):
+            session.boundary("open Edit menu")
+            session.send(session.keys["escape"])
+            session.wait(lambda rows: selected_heading(rows, "File"),
+                         "File menu")
+            session.send(session.keys["escape"])
+            session.wait(lambda rows: selected_heading(rows, "File")
+                         and not selected_entry(rows, "New"),
+                         "menu headings")
+            session.send(b"e")
+            session.wait(lambda rows: selected_heading(rows, "Edit")
+                         and selected_entry(rows, "Undo"),
+                         "Edit menu")
+
+        def compare(session):
+            # Modern appearance: a disabled entry keeps an attenuated,
+            # distinguishable mnemonic accent (Copy: c); an enabled entry
+            # keeps its ordinary accent (Toggle mark: m). Neither entry is
+            # selected here.
+            rows = session.frame()
+            copy_accent, copy_label = menu_entry(rows, "Copy")
+            mark_accent, mark_label = menu_entry(rows, "Toggle mark")
+            copy_plain = {rendition(cell) for cell in copy_label}
+            mark_plain = {rendition(cell) for cell in mark_label}
+            check(len(copy_plain) == 1, "disabled Copy label not uniform")
+            check(len(mark_plain) == 1, "enabled Toggle mark label not uniform")
+            check(rendition(copy_accent) not in copy_plain,
+                  "disabled Copy lost its distinguishable mnemonic accent")
+            check(rendition(mark_accent) not in mark_plain,
+                  "enabled Toggle mark shows no mnemonic accent")
+            check(copy_plain != mark_plain,
+                  "disabled and enabled labels are indistinguishable")
+            check(rendition(copy_accent) != rendition(mark_accent),
+                  "disabled mnemonic accent is not attenuated")
+
+        def select_disabled(session):
+            session.boundary("disabled Copy mnemonic")
+            session.send(b"c")
+            session.wait(
+                lambda rows: selected_entry(rows, "Copy", False),
+                "disabled Copy selected without activation",
+            )
+            accent, ordinary = menu_entry(
+                session.frame(), "Copy"
+            )
+            check(
+                accent.foreground == SELECTED_DISABLED_MNEMONIC,
+                "selected disabled mnemonic rendition"
+            )
+            check(
+                all(
+                    cell.foreground == SELECTED_DISABLED
+                    for cell in ordinary
+                ),
+                "selected disabled ordinary rendition"
+            )
+            check(
+                rendition(accent) != rendition(ordinary[0]),
+                "selected disabled mnemonic lost its accent"
+            )
+
+            session.boundary("Down after disabled mnemonic")
+            session.send(session.keys["down"])
+            session.wait(
+                lambda rows: selected_entry(rows, "Cut", False),
+                "menu remains interactive after disabled mnemonic",
+            )
+
+        result = h.interactive(
+            "disabled-mnemonic",
+            h.host(fs=d) + ["Main", "a.txt"],
+            [ready, open_edit, compare, select_disabled,
+             keys("escape"), keys("escape"),
+             desktop_expect(editing, "menu closed"), QUIT],
+            rows=32, columns=100)
+        ended(result)
+        check(read(d, "a.txt") == b"abc\n",
+              "disabled mnemonic changed document bytes")
+
+    def resize_grip_feedback():
+        files = {"a.txt": b"alpha\n", "b.txt": b"beta\n"}
+        d = h.directory("resize-grip-feedback", files)
+
+        def captured(session):
+            session.wait(
+                lambda rows: editor_resize_grip(rows, 30, 94),
+                "idle resize grip",
+                mode="ready",
+            )
+            idle = rendition(session.frame().cells[29][93])
+
+            session.boundary("press and drag resize grip")
+            mouse_report(session, 0, 30, 94)
+            mouse_report(session, 32, 26, 89)
+            session.wait(
+                lambda rows: editor_resize_grip(rows, 26, 89)
+                and rendition(rows.cells[25][88]) != idle,
+                "captured resize grip feedback",
+            )
+
+            session.boundary("release resize grip")
+            mouse_report(session, 0, 26, 89, release=True)
+            session.wait(
+                lambda rows: editor_resize_grip(rows, 26, 89)
+                and rendition(rows.cells[25][88]) == idle,
+                "released resize grip returns to idle rendition",
+            )
+
+        steps = [desktop_ready("a.txt")]
+        steps += desktop_open("b.txt", "b.txt")
+        steps += [
+            command("tileVertical"),
+            expect_layout("tileVertical"),
+            move_second_window(False),
+            move_second_window(True),
+            captured,
+            QUIT,
+        ]
+        result = h.interactive(
+            "resize-grip-feedback",
+            h.host(fs=d) + ["Main", "a.txt"], steps, rows=32, columns=100)
+        ended(result)
+        verify_bytes(d, files)
+
+    def managed_restoration():
+        requires_visibility_capabilities()
+
+        def terminating_discard(session):
+            session.boundary("select Discard")
+            session.send(session.keys["tab"])
+            session.boundary("confirm terminating Discard")
+            session.termination_offset = len(session.raw)
+            session.send(session.keys["enter"])
+        d = h.directory("managed-restore-normal", {"a.txt": b"a"})
+        result = h.interactive(
+            "managed-restore-normal",
+            h.host(fs=d, timing=True) + ["Main", "a.txt"],
+            [ready, cursor_at("typed caret", send_text("X"), "Xa", 1),
+             QUIT, CONFIRM, terminating_discard])
+        ended(result)
+        check(cursor_restored(result),
+              "Quit: no hide request followed by a normal-visibility request")
+        check(read(d, "a.txt") == b"a", "discarded edit was saved")
+
+        d = h.directory("managed-restore-sigint", {"a.txt": b"a"})
+        result = h.interactive(
+            "managed-restore-sigint",
+            h.host(fs=d, timing=True) + ["Main", "a.txt"],
+            [ready, cursor_at("typed caret", send_text("X"), "Xa", 1),
+             interrupt])
+        ended(result, status=130)
+        data = raw_output(result)
+        offset = result.get("termination_offset")
+        check(offset is not None and 0 <= offset <= len(data),
+              "SIGINT: missing termination boundary")
+        check(data.find(h.keys.civis, 0, offset) >= 0,
+              "SIGINT: no managed cursor hide request")
+        check(data.rfind(h.keys.cnorm) > data.rfind(h.keys.civis),
+              "SIGINT: final cursor visibility request is not normal")
+        check(window_codes(data[offset:])[-1:] == [2],
+              "SIGINT: cursor shape was not restored")
+        check(read(d, "a.txt") == b"a", "interruption saved data")
+        return (PASS, "termios restored; visibility restoration requested, "
+                "not physically observed")
 
     def link(d):
         os.symlink("target.txt", os.path.join(d, "link.txt"))
@@ -3721,6 +4689,22 @@ def scenarios(h):
         ("46-chooser-reject-link", chooser_reject_link),
         ("47-chooser-resize-and-cancel", chooser_resize_and_cancel),
         ("48-chooser-desktop-home", lambda: chooser_keyboard("desktop")),
+        ("49-managed-caret-overwrite", managed_caret_overwrite),
+        ("50-alternative-caret-preferences", alternative_carets),
+        ("51-unicode-selection-overwrite", unicode_selection_overwrite),
+        ("52-rich-find-replace-goto", rich_prompts),
+        ("53-search-history-recall-cancel", search_history),
+        ("54-chooser-nested-initial-directory", chooser_nested_initial),
+        ("55-launcher-absolute-location", launcher_location),
+        ("56-save-as-collision-retains-dialog", save_as_collision_retained),
+        ("57-save-as-corrected-retry", save_as_corrected_retry),
+        ("58-quit-save-as-collision", quit_save_as_collision),
+        ("59-chooser-timed-activation", chooser_timed_activation),
+        ("60-disabled-mnemonic-appearance", disabled_mnemonic),
+        ("61-resize-grip-captured-feedback", resize_grip_feedback),
+        ("62-managed-terminal-restoration", managed_restoration),
+        ("63-direct-location-metadata", direct_location_metadata),
+        ("64-replace-all-dialog", replace_all_dialog),
     ]
 
 

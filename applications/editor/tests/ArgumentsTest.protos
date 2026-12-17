@@ -167,6 +167,84 @@ tests: Array(
     Test("unused Filesystem or Entropy grants are valid", () => {
         Assertions.require(Arguments.authorityProblem(parse(), true) === null)
         Assertions.require(Arguments.authorityProblem(parse(), false) === null)
+    }),
+    Test("TOOL022 caret defaults to barUnderline", () => {
+        parsed: parse()
+        Assertions.require(parsed.error === null)
+        Assertions.require(parsed.caret == "barUnderline")
+    }),
+    Test("TOOL022 accepts every documented caret preference", () => {
+        for(value in Array("barUnderline", "bar", "blinkingBar")) {
+            parsed: parse("--caret=" + value)
+            Assertions.require(parsed.error === null)
+            Assertions.require(parsed.caret == value)
+        }
+    }),
+    Test("TOOL022 rejects invalid, missing and repeated caret values", () => {
+        for(value in Array("", "block", "Bar", "bar ", "underline", "BLINKINGBAR")) {
+            Assertions.require(rejected(parse("--caret=" + value)))
+        }
+        Assertions.require(rejected(parse("--caret")))
+        Assertions.require(rejected(parse("--caret=bar", "--caret=bar")))
+        Assertions.require(rejected(parse("--caret=bar", "--caret=blinkingBar")))
+        literal: parse("--", "--caret=bar")
+        Assertions.require(literal.error === null)
+        Assertions.require(literal.file == "--caret=bar")
+        Assertions.require(literal.caret == "barUnderline")
+    }),
+    Test("TOOL022 location root is absent by default and kept exactly when known", () => {
+        Assertions.require(parse().locationRoot === null)
+        for(value in Array("/", "/home/user", "/a b/ c ",
+            "/caf\u{e9}/cafe\u{301}", "/dir\n", "/tab\there", "/x/../y")) {
+            parsed: parse("--location-root=" + value)
+            Assertions.require(parsed.error === null)
+            Assertions.require(parsed.locationRoot == value)
+        }
+    }),
+    Test("TOOL022 rejects relative, NUL, empty, repeated and oversize location roots", () => {
+        Assertions.require(rejected(parse("--location-root=")))
+        Assertions.require(rejected(parse("--location-root=relative")))
+        Assertions.require(rejected(parse("--location-root= /leading")))
+        Assertions.require(rejected(parse("--location-root=/a\u{0}b")))
+        Assertions.require(rejected(parse("--location-root=/a", "--location-root=/b")))
+        // 1 MiB of UTF-8 is the inclusive bound.
+        exact: "/" + Support.repeat("a", 1048575)
+        Assertions.require(parse("--location-root=" + exact).error === null)
+        Assertions.require(rejected(parse("--location-root=" + exact + "a")))
+        wide: "/" + Support.repeat("\u{754c}", 349525)
+        Assertions.require(Encoding.UTF8.encode(wide).size() == 1048576)
+        Assertions.require(parse("--location-root=" + wide).error === null)
+        Assertions.require(rejected(parse("--location-root=" + wide + "a")))
+    }),
+    Test("TOOL022 location root respects the operand delimiter", () => {
+        parsed: parse("--location-root=/r", "--", "--location-root=/s")
+        Assertions.require(parsed.error === null)
+        Assertions.require(parsed.locationRoot == "/r")
+        Assertions.require(parsed.file == "--location-root=/s")
+    }),
+    Test("TOOL022 host --allow-timing after Main is rejected", () => {
+        Assertions.require(rejected(parse("--allow-timing")))
+        asFile: parse("--", "--allow-timing")
+        Assertions.require(asFile.error === null)
+        Assertions.require(asFile.file == "--allow-timing")
+    }),
+    Test("TOOL022 display location never counts as Filesystem authority", () => {
+        parsed: parse("--location-root=/home/user", "notes.txt")
+        Assertions.require(parsed.error === null)
+        Assertions.require(Arguments.authorityProblem(parsed, false) !== null)
+        Assertions.require(Arguments.authorityProblem(
+            parse("--location-root=/home/user"), false) === null)
+    }),
+    Test("TOOL022 help documents caret, location and timing", () => {
+        found: { caret: false; location: false; timing: false }
+        for(line in Arguments.helpLines) {
+            if(Arguments.startsWith(line, "  --caret")) { found.caret = true }
+            if(Arguments.startsWith(line, "  --location-root")) { found.location = true }
+            if(Arguments.startsWith(line, "Host options such as --allow-filesystem, --allow-entropy, --allow-timing")) {
+                found.timing = true
+            }
+        }
+        Assertions.require(found.caret && found.location && found.timing)
     })
 )
 tests.freeze()

@@ -41,7 +41,8 @@ tabs, final newline or its absence) is unchanged.
 
 ## Save As
 
-File / **Save As...** opens the FileChooser with Name initially focused.
+File / **Save As...** opens the FileChooser in the document's own
+directory with its exact file name in Name, which is initially focused.
 Replace the proposed name with `copy.txt` and press Enter.
 The document is now associated with `copy.txt`; `notes.txt` is unchanged.
 
@@ -51,8 +52,19 @@ is refreshed and Name is focused again. Enter the new filename and
 submit it. Up returns to the parent without publishing a file.
 
 Save As never replaces an existing entry. Try Save As onto `notes.txt`:
-`Not saved: notes.txt exists (observed after the attempt)`, and the document
-stays associated with `copy.txt` and modified.
+the chooser stays open, still showing `notes.txt` in Name, the same
+directory and listing, with `Not saved: notes.txt already exists`. The
+document stays associated with `copy.txt` and modified.
+Correct the Name (for example `notes-2.txt`) and press Enter to retry
+explicitly, or press Escape to cancel. Nothing is retried automatically.
+The same applies when the name is already open in another document.
+If the Filesystem or Entropy grant is unavailable when you accept, Save As
+is cancelled (`Cancelled: required authority unavailable`) and nothing is
+published.
+
+When Save As continues a Close, Reload or Quit of an untitled document, the
+corrected retry completes that action; cancelling the chooser cancels it,
+and changing the document meanwhile cancels the retry.
 
 ## Conflicts
 

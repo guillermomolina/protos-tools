@@ -117,6 +117,11 @@ def _load_library():
             VTermPos,
             ctypes.POINTER(VTermScreenCell),
         ], ctypes.c_int),
+        "vterm_obtain_state": ([ctypes.c_void_p], ctypes.c_void_p),
+        "vterm_state_get_cursorpos": ([
+            ctypes.c_void_p,
+            ctypes.POINTER(VTermPos),
+        ], None),
     }
     for name, (arguments, result) in signatures.items():
         function = getattr(library, name)
@@ -249,6 +254,19 @@ class TerminalObservation:
             rows.append(tuple(cells))
 
         return tuple(rows)
+
+    def cursor_position(self):
+        """The libvterm cursor cell (zero-based row, column) after all
+        received bytes. Position observation only: it does not establish
+        visibility, shape, blinking, underline or how any real terminal
+        rendered the cursor."""
+        self._ensure_open()
+        state = ctypes.c_void_p(_library.vterm_obtain_state(self._vt))
+        if not state:
+            raise RuntimeError("libvterm state unavailable")
+        position = VTermPos()
+        _library.vterm_state_get_cursorpos(state, ctypes.byref(position))
+        return position.row, position.col
 
     def styled_boundary(self):
         self._ensure_open()

@@ -421,6 +421,23 @@ tests: Array(
         session: edited(io, "b")
         Persistence.save(io, session, fs, entropy, path, false)
         Assertions.require(count.publishes == 1)
+    }),
+    Test("TOOL022 display location is null without a known root", () => {
+        Assertions.require(Persistence.displayLocation(null, Path.relative()) === null)
+        Assertions.require(Persistence.displayLocation(null, Paths.parse("a/b")) === null)
+    }),
+    Test("TOOL022 display location joins exact raw components", () => {
+        Assertions.require(Persistence.displayLocation("/home/u", Path.relative()) == "/home/u")
+        Assertions.require(Persistence.displayLocation("/home/u", Paths.parse("a/b")) == "/home/u/a/b")
+        Assertions.require(Persistence.displayLocation("/", Path.relative()) == "/")
+        Assertions.require(Persistence.displayLocation("/", Paths.parse("etc")) == "/etc")
+        raw: Persistence.displayLocation("/r o\u{301}ot ", Paths.parse(" cafe\u{301} /x\ty"))
+        Assertions.require(raw == "/r o\u{301}ot / cafe\u{301} /x\ty")
+    }),
+    Test("TOOL022 display location over the bound is unavailable, never truncated", () => {
+        root: "/" + Support.repeat("a", 1048570)
+        Assertions.require(Persistence.displayLocation(root, Paths.parse("abcd")) == root + "/abcd")
+        Assertions.require(Persistence.displayLocation(root, Paths.parse("abcde")) === null)
     })
 )
 tests.freeze()

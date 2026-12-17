@@ -19,6 +19,7 @@
 //! before performing independently approved publications.
 
 Arrays: import("std:collections/array")
+Paths: import("std:io/paths")
 Document: import("./Document.protos")
 Documents: import("./Documents.protos")
 Persistence: import("./Persistence.protos")
@@ -83,9 +84,23 @@ conflict: (ui, session) =>
             choice("saveAs", "Save As")),
         data: { kind: "conflict" }.freeze())
 
+/// The directory containing the named `session`, or the granted root.
+startDirectory: (session) => {
+    directory: Path.relative()
+    if(session !== null) {
+        if(session.path !== null) {
+            parent: Paths.parent(session.path)
+            if(parent !== null) { directory = parent }
+        }
+    }
+    directory
+}
+
 /// Directory observations occur before installing the overlay,
-/// outside the desktop presentation guard.
-filePrompt: (app, ui, session, mode, initial: "", data: null) => {
+/// outside the desktop presentation guard. Open starts in the requesting
+/// document's directory with an empty Name; Save As starts in the target's
+/// directory with its exact name. Untitled documents start at the root.
+filePrompt: (app, ui, session, mode, data: null) => {
     admitted: app.fs !== null
     if(mode == "saveAs") {
         admitted = admitted && known(app, session) &&
@@ -93,26 +108,33 @@ filePrompt: (app, ui, session, mode, initial: "", data: null) => {
     }
 
     if(admitted) {
-        directory: Path.relative()
+        requester: null
+        if(known(app, session)) { requester = session }
+        directory: startDirectory(requester)
+        name: ""
+        if((mode == "saveAs") && (session.path !== null)) {
+            name = Paths.name(session.path)
+        }
         observation: Persistence.observeDirectory(
             app.io, app.fs, directory)
+        location: Persistence.displayLocation(app.locationRoot, directory)
 
         if((ui.modal === null) &&
            ((session === null) || known(app, session))) {
             Desktop.fileChooser(ui, session, mode,
-                directory, observation, initial: initial, data: data)
+                directory, observation, initial: name, data: data,
+                location: location)
         }
     }
     null
 }
 
-saveAsPrompt: (app, ui, session, after: null) => {
-    initial: ""
-    if(session.path !== null) {
-        initial = Persistence.pathText(session.path)
-    }
+/// Save As continuation data: the action to complete after publication
+/// (null, "close", "reload" or "quit") and, for an unsaved-document
+/// continuation, the exact approved text.
+saveAsPrompt: (app, ui, session, after: null, approved: null) => {
     filePrompt(app, ui, session, "saveAs",
-        initial: initial, data: after)
+        data: { after: after; text: approved }.freeze())
 }
 
 /// Completes a previously authorized close or reload.
@@ -187,7 +209,8 @@ advanceQuit: (screen, app, ui) => {
         } else {
             if(decision.action == "save") {
                 if(session.path === null) {
-                    saveAsPrompt(app, ui, session, after: "quit")
+                    saveAsPrompt(app, ui, session, after: "quit",
+                        approved: decision.text)
                 } else {
                     saved: Commands.save(app, target: session)
                     if((saved === true) && !Document.dirty(session)) {
@@ -259,10 +282,10 @@ saveFinished: (screen, app, ui, session, after) => {
     null
 }
 
-save: (screen, app, ui, session, after: null) => {
+save: (screen, app, ui, session, after: null, approved: null) => {
     outcome: Commands.save(app, target: session)
     if(outcome == "needsName") {
-        saveAsPrompt(app, ui, session, after: after)
+        saveAsPrompt(app, ui, session, after: after, approved: approved)
     } else {
         if(outcome === true) {
             saveFinished(screen, app, ui, session, after)
@@ -291,6 +314,61 @@ currentFileIntent: (app, ui, modal, intent) =>
     ((modal.session === null) || known(app, modal.session)) &&
     (intent.snapshot === modal.chooser.snapshot())
 
+/// Whether a Save As continuation still holds: Quit keeps its exact
+/// members, current decision and approved text; close and reload keep
+/// the exact approved text of the target.
+continuationValid: (app, ui, modal) => {
+    session: modal.session
+    after: modal.data.after
+    valid: true
+    if(after == "quit") {
+        quit: ui.quit
+        valid = false
+        if((quit !== null) && sameMembers(app, quit)) {
+            if(quit.saveIndex < quit.choices.size()) {
+                decision: quit.choices[quit.saveIndex]
+                valid = (decision.session === session) &&
+                    (decision.action == "save") &&
+                    (decision.text == modal.data.text) &&
+                    (decision.text == session.editor.text())
+            }
+        }
+    }
+    if((after == "close") || (after == "reload")) {
+        valid = (modal.data.text !== null) &&
+            (modal.data.text == session.editor.text())
+    }
+    valid
+}
+
+/// Publishes the chooser's accepted Save As destination exactly once.
+/// A recoverable uncommitted refusal keeps the exact modal, chooser,
+/// snapshot, Name, selection and continuation for explicit correction,
+/// retry or cancellation. A committed publication always completes as
+/// committed; cancellation and cleanup uncertainty end the request.
+saveAsAnswer: (screen, app, ui, modal, path) => {
+    session: modal.session
+    result: Commands.saveAsResult(app, path, target: session)
+    if(result.committed) {
+        if(ui.modal === modal) { Desktop.clearOverlay(ui) }
+        saveFinished(screen, app, ui, session, modal.data.after)
+    } else {
+        // A recoverable refusal keeps the dialog only while the exact
+        // modal, session, authority and continuation remain valid.
+        eligible: result.recoverable && (ui.modal === modal) &&
+            known(app, session) && Commands.canSave(app) &&
+            continuationValid(app, ui, modal)
+        if(eligible) {
+            modal.chooser.setMessage(
+                Desktop.caption(screen, result.problem))
+        } else {
+            if(ui.modal === modal) { Desktop.clearOverlay(ui) }
+            ui.quit = null
+        }
+    }
+    null
+}
+
 /// Consumes the actual public chooser intent outside presentation.
 fileAnswer: (screen, app, ui, modal, intent) => {
     if(currentFileIntent(app, ui, modal, intent)) {
@@ -313,47 +391,31 @@ fileAnswer: (screen, app, ui, modal, intent) => {
 
                 if(currentFileIntent(app, ui, modal, intent)) {
                     if(observation.entries === null) {
+                        // Keep the directory, snapshot, location, Name,
+                        // selection and editing state; only report.
                         chooser.setMessage(observation.message)
                     } else {
                         chooser.setDirectory(
-                            intent.path, observation.entries)
+                            intent.path, observation.entries,
+                            location: Persistence.displayLocation(
+                                app.locationRoot, intent.path))
                     }
                 }
             }
 
             if(intent.kind == "accept") {
-                valid: true
-
-                // Quit must retain the exact approved document text.
-                if(modal.data == "quit") {
-                    quit: ui.quit
-                    valid = false
-                    if((quit !== null) && sameMembers(app, quit)) {
-                        if(quit.saveIndex < quit.choices.size()) {
-                            decision: quit.choices[quit.saveIndex]
-                            valid = (decision.session === session) &&
-                                (decision.action == "save") &&
-                                (decision.text == session.editor.text())
-                        }
-                    }
-                }
-
-                if(!valid) {
-                    cancel(app, ui, session,
-                        message: "Quit cancelled: document changed")
-                } else {
+                if(modal.action == "open") {
                     Desktop.clearOverlay(ui)
-
-                    if(modal.action == "open") {
-                        Commands.openDocument(app, intent.path)
-                    } else {
-                        if(Commands.saveAs(app, intent.path,
-                            target: session)) {
-                            saveFinished(screen, app, ui,
-                                session, modal.data)
-                        } else {
-                            ui.quit = null
+                    Commands.openDocument(app, intent.path)
+                } else {
+                    if(!continuationValid(app, ui, modal)) {
+                        message: "Cancelled: document changed"
+                        if(modal.data.after == "quit") {
+                            message = "Quit cancelled: document changed"
                         }
+                        cancel(app, ui, session, message: message)
+                    } else {
+                        saveAsAnswer(screen, app, ui, modal, intent.path)
                     }
                 }
             }
@@ -362,42 +424,75 @@ fileAnswer: (screen, app, ui, modal, intent) => {
     null
 }
 
-/// Answers the exact prompt record, never whichever document happens
-/// to be active when Enter is received.
-answer: (screen, app, ui, prompt) => {
-    session: prompt.session
-    text: prompt.editor.text()
-    action: prompt.action
-    Desktop.clearOverlay(ui)
-
-    if((action == "find") || (action == "replaceFind")) {
-        if(text.size() == 0) {
-            Document.report(session, "The search text is empty")
+/// Reports the outcome of one Replace or Replace All request.
+replaced: (session, outcome, count) => {
+    if(outcome == "replaced") {
+        if(count == 1) {
+            Document.report(session, "Replaced one match")
         } else {
-            session.lastQuery = text
-            if(findNext(session) && (action == "replaceFind")) {
-                Desktop.prompt(ui, session, "Replace with", "replaceWith")
+            Document.report(session,
+                "Replaced " + Document.decimal(count) + " matches")
+        }
+    }
+    if(outcome == "noMatch") {
+        Document.report(session, "Not found: the document is unchanged")
+    }
+    if(outcome == "tooLarge") {
+        Document.report(session, Commands.limitRefusal)
+    }
+    null
+}
+
+/// Answers the exact prompt record, never whichever document happens
+/// to be active when Enter is received. Every field value is validated
+/// before the modal is retired or any action runs. `all` is true only for
+/// the Replace All button of a Replace prompt.
+answer: (screen, app, ui, prompt, all: false) => {
+    session: prompt.session
+    text: prompt.field.text()
+    action: prompt.action
+    problem: Desktop.inputProblem(text)
+    substitute: ""
+    if((problem === null) && (prompt.replacement !== null)) {
+        substitute = prompt.replacement.text()
+        problem = Desktop.inputProblem(substitute)
+    }
+
+    if(problem !== null) {
+        Desktop.refusePrompt(screen, prompt, problem)
+    } else {
+        if(((action == "find") || (action == "replace")) &&
+                (text.size() == 0)) {
+            Desktop.refusePrompt(screen, prompt, "The search text is empty")
+        } else {
+            Desktop.clearOverlay(ui)
+
+            if((action == "find") || (action == "replace")) {
+                session.lastQuery = text
+                Document.remember(session, text)
+            }
+
+            if(action == "find") { findNext(session) }
+
+            if(action == "replace") {
+                if(all) {
+                    result: Commands.replaceAll(session.editor, text, substitute)
+                    replaced(session, result.outcome, result.count)
+                } else {
+                    if(Commands.find(session.editor, text)) {
+                        replaced(session, Commands.replaceMatch(
+                            session.editor, text, substitute), 1)
+                    } else {
+                        replaced(session, "noMatch", 0)
+                    }
+                }
+            }
+
+            if(action == "gotoLine") {
+                missing: Commands.gotoLine(session.editor, text)
+                if(missing !== null) { Document.report(session, missing) }
             }
         }
-    }
-
-    if(action == "replaceWith") {
-        outcome: Commands.replaceMatch(
-            session.editor, session.lastQuery, text)
-        if(outcome == "replaced") {
-            Document.report(session, "Replaced one match")
-        }
-        if(outcome == "noMatch") {
-            Document.report(session, "The selection is no longer the match")
-        }
-        if(outcome == "tooLarge") {
-            Document.report(session, Commands.limitRefusal)
-        }
-    }
-
-    if(action == "gotoLine") {
-        problem: Commands.gotoLine(session.editor, text)
-        if(problem !== null) { Document.report(session, problem) }
     }
 
     null
@@ -449,7 +544,7 @@ settle: (screen, app, ui, modal, selected) => {
                             }
                             if(selected == "save") {
                                 save(screen, app, ui, session,
-                                    after: data.action)
+                                    after: data.action, approved: data.text)
                             }
                         }
                     }
@@ -514,7 +609,8 @@ command: (screen, app, ui, id, session) => {
                             initial = session.lastQuery
                         }
                         Desktop.prompt(ui, session, "Find", "find",
-                            initial: initial)
+                            confirm: "Find", initial: initial,
+                            history: session.searches)
                     }
                     if(id == "findNext") {
                         if(session.lastQuery !== null) {
@@ -522,11 +618,14 @@ command: (screen, app, ui, id, session) => {
                         }
                     }
                     if(id == "replace") {
-                        Desktop.prompt(ui, session, "Replace: find",
-                            "replaceFind")
+                        Desktop.prompt(ui, session, "Replace", "replace",
+                            confirm: "Replace", label: "Find",
+                            history: session.searches,
+                            replacement: true)
                     }
                     if(id == "gotoLine") {
-                        Desktop.prompt(ui, session, "Go to line", "gotoLine")
+                        Desktop.prompt(ui, session, "Go to line", "gotoLine",
+                            confirm: "Go To")
                     }
 
                     if(id == "mark") { Commands.toggleMark(session) }
@@ -560,7 +659,7 @@ execute: (screen, app, ui, pending) => {
         kind: pending.kind
         session: pending.session
 
-        if((kind == "answer") || (kind == "choice") ||
+        if((kind == "answer") || (kind == "answerAll") || (kind == "choice") ||
            (kind == "cancel") || (kind == "fileIntent")) {
             modal: pending.data
             if((kind == "choice") || (kind == "fileIntent")) {
@@ -578,6 +677,9 @@ execute: (screen, app, ui, pending) => {
                     }
                     if(kind == "answer") {
                         answer(screen, app, ui, modal)
+                    }
+                    if((kind == "answerAll") && (modal.replacement !== null)) {
+                        answer(screen, app, ui, modal, all: true)
                     }
                     if(kind == "choice") {
                         settle(screen, app, ui, modal, pending.data.choice)
@@ -601,6 +703,8 @@ execute: (screen, app, ui, pending) => {
     ui
 }
 
-/// Delivers an event once to the real desktop, then executes its request.
-dispatch: (screen, app, ui, event) =>
-    execute(screen, app, ui, Desktop.dispatch(app, ui, event))
+/// Delivers an event once to the real desktop with the loop's monotonic
+/// sample (or null), then executes its request.
+dispatch: (screen, app, ui, event, observedAt: null) =>
+    execute(screen, app, ui,
+        Desktop.dispatch(app, ui, event, observedAt: observedAt))

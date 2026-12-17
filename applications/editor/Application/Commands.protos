@@ -118,17 +118,41 @@ scan: (text, query, bounds, from, to) => {
     found
 }
 
+/// The searched interval: the whole text, or `within` ({ start; end },
+/// scalar offsets with start <= end <= text size). Answers { start; end;
+/// limit }, where limit bounds match starts so a match ends by `end`.
+interval: (text, query, within) => {
+    start: 0
+    end: text.size()
+    if(within !== null) {
+        ((within.start >= 0) && (within.start <= within.end) &&
+            (within.end <= end)).ifFalse(() => Error().signal())
+        start = within.start
+        end = within.end
+    }
+    { start: start; end: end; limit: (end - query.size()) + 1 }.freeze()
+}
+
 /// Literal, case-sensitive, unnormalized search for the nonempty `query`,
 /// starting at the end of the selection and wrapping at most once. Only
-/// matches whose both ends are grapheme boundaries count. Selects the match
-/// and answers true; answers false and keeps the selection otherwise.
-find: (editor, query) => {
+/// matches whose both ends are grapheme boundaries count. With `within`,
+/// only matches entirely inside that interval count and the search wraps
+/// inside it. Selects the match and answers true; answers false and keeps
+/// the selection otherwise.
+find: (editor, query, within: null) => {
     (query.size() > 0).ifFalse(() => Error().signal())
     text: editor.text()
     bounds: Graphemes.boundaries(text)
+    span: interval(text, query, within)
     start: Document.range(editor).end
-    at: scan(text, query, bounds, start, text.size())
-    if(at < 0) { at = scan(text, query, bounds, 0, start) }
+    if(start < span.start) { start = span.start }
+    if(start > span.end) { start = span.end }
+    at: scan(text, query, bounds, start, span.limit)
+    if(at < 0) {
+        wrap: start
+        if(wrap > span.limit) { wrap = span.limit }
+        at = scan(text, query, bounds, span.start, wrap)
+    }
     if(at >= 0) { editor.select(at, at + query.size()) }
     at >= 0
 }
@@ -150,6 +174,78 @@ replaceMatch: (editor, query, replacement) => {
         }
     }
     answer
+}
+
+/// Whether replacing `count` matches of `query` in `text` with
+/// `replacement` keeps the text within the UTF-8 limit. Every match is
+/// exactly `query`, so the result size is known before any change.
+admitsAll: (text, query, replacement, count) => {
+    scalars: text.size() + (count * (replacement.size() - query.size()))
+    answer: (scalars * 4) <= Document.limit
+    if(!answer) {
+        delta: Document.encode(replacement).size() -
+            Document.encode(query).size()
+        answer = (Document.encode(text).size() + (count * delta)) <=
+            Document.limit
+    }
+    answer
+}
+
+/// The scalars of `text` in [first, last) with every match of `query`
+/// replaced, rediscovering the matches with the same rules as replaceAll.
+/// Pieces are joined in groups so no String grows one match at a time.
+spliced: (text, query, replacement, bounds, first, last) => {
+    blocks: Array()
+    group: Array()
+    from: first
+    while(from < last) {
+        at: scan(text, query, bounds, from, last)
+        group = Arrays.append(group, Document.slice(text, from, at))
+        group = Arrays.append(group, replacement)
+        from = at + query.size()
+        if(group.size() >= 256) {
+            blocks = Arrays.append(blocks, "".concat(...group))
+            group = Array()
+        }
+    }
+    blocks = Arrays.append(blocks, "".concat(...group))
+    "".concat(...blocks)
+}
+
+/// Replaces every non-overlapping match of the nonempty `query` in the
+/// whole document, or only those entirely inside `within`, in document
+/// order, using the boundary rules of find.
+/// The span from the first match start to the last match end is replaced
+/// by one replaceSelection call, so the change is one edit. The size limit
+/// is checked before any change. Answers { outcome; count } where outcome
+/// is "replaced", "noMatch" or "tooLarge"; only "replaced" changes text.
+replaceAll: (editor, query, replacement, within: null) => {
+    (query.size() > 0).ifFalse(() => Error().signal())
+    text: editor.text()
+    bounds: Graphemes.boundaries(text)
+    span: interval(text, query, within)
+    count: 0
+    first: -1
+    last: -1
+    at: scan(text, query, bounds, span.start, span.limit)
+    while(at >= 0) {
+        if(first < 0) { first = at }
+        count = count + 1
+        last = at + query.size()
+        at = scan(text, query, bounds, last, span.limit)
+    }
+    outcome: "noMatch"
+    if(count > 0) {
+        if(admitsAll(text, query, replacement, count)) {
+            inserted: spliced(text, query, replacement, bounds, first, last)
+            editor.select(first, last)
+            editor.replaceSelection(inserted)
+            outcome = "replaced"
+        } else {
+            outcome = "tooLarge"
+        }
+    }
+    { outcome: outcome; count: count }.freeze()
 }
 
 // ---- Lines --------------------------------------------------------------
@@ -460,24 +556,74 @@ save: (app, target: null) => {
     answer
 }
 
-/// Saves the exact member to a new destination.
-/// Refuses another open exact path before publication.
-saveAs: (app, path, target: null) => {
+/// The refusal of a Save As destination owned by another open document.
+openDestinationRefusal: "Not saved: destination is already open in another document"
+
+/// Saves the exact member to a new destination with exclusive publication
+/// (expected Bytes null), calling publication at most once and never
+/// retrying. Refuses another open exact path before publication.
+///
+/// Answers a frozen record:
+/// - `committed`: the publication committed; the association and baseline
+///   are now the published snapshot, whatever else is reported;
+/// - `recoverable`: a destination refusal: required authority was present,
+///   nothing was committed, no cancellation was observed and no cleanup is
+///   uncertain, so the same request may be corrected and explicitly
+///   retried. Missing Filesystem or Entropy authority is never recoverable
+///   here and calls no publication;
+/// - `cancelled`: an observed Cancelled outcome without commit;
+/// - `cleanupFailed`: publication cleanup reported an Error (retained in
+///   the shared cleanup diagnostics);
+/// - `problem`, `error`, `receipt`, `outcome`: the existing diagnostic, the
+///   exact Error and the receipt custody of Persistence.save, when present.
+saveAsResult: (app, path, target: null) => {
     session: target
     if(session === null) { session = app.session }
-    published: false
+    result: {
+        committed: false
+        recoverable: false
+        cancelled: false
+        cleanupFailed: false
+        problem: null
+        error: null
+        receipt: null
+        outcome: null
+    }
     if(session !== null) {
         (Documents.indexOf(app, session) >= 0).ifFalse(() => Error().signal())
         session.conflict = false
         existing: Documents.findPath(app, path)
-        if((existing !== null) && (existing !== session)) {
-            Document.report(session,
-                "Not saved: destination is already open in another document")
+        if(!canSave(app)) {
+            result.problem = "Save is unavailable without Filesystem and Entropy grants"
+            Document.report(session, result.problem)
         } else {
-            result: Persistence.save(app.io, session, app.fs,
-                app.entropy, path, true)
-            published = result.published
+            if((existing !== null) && (existing !== session)) {
+                result.problem = openDestinationRefusal
+                result.recoverable = true
+                Document.report(session, result.problem)
+            } else {
+                saved: Persistence.save(app.io, session, app.fs,
+                    app.entropy, path, true)
+                result.committed = saved.published
+                result.problem = saved.problem
+                result.error = saved.error
+                result.receipt = saved.receipt
+                result.outcome = saved.outcome
+                if(saved.outcome !== null) {
+                    result.cleanupFailed = saved.outcome.cleanupError !== null
+                }
+                if(!saved.published && (saved.error !== null)) {
+                    result.cancelled = Persistence.is(saved.error, Cancelled)
+                }
+                result.recoverable = !result.committed &&
+                    !result.cancelled && !result.cleanupFailed
+            }
         }
     }
-    published
+    result.freeze()
 }
+
+/// Saves the exact member to a new destination; answers whether the
+/// publication actually committed.
+saveAs: (app, path, target: null) =>
+    saveAsResult(app, path, target: target).committed

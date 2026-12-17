@@ -56,6 +56,41 @@ class ObservationTests(unittest.TestCase):
                   b"\x1b[7;1HSaved a.txt\x1b[K"
                   b"\x1b[8;1HEsc Commands | Saved | Mark off\x1b[K")
 
+    def test_cursor_position_follows_received_bytes(self):
+        self.assertEqual(self.observation.cursor_position(), (0, 0))
+        self.feed(b"\x1b[3;5H")
+        self.assertEqual(self.observation.cursor_position(), (2, 4))
+        self.feed("\u754c".encode())
+        self.assertEqual(self.observation.cursor_position(), (2, 6))
+        # A cursor-shape request is not a movement.
+        self.feed(b"\x1b[6 q")
+        self.assertEqual(self.observation.cursor_position(), (2, 6))
+
+    def test_cursor_movement_keeps_cell_content(self):
+        self.feed(b"abc\x1b[1;1H")
+        self.assertEqual(self.observation.cursor_position(), (0, 0))
+        self.assertTrue(self.observation.snapshot()[0].startswith("abc"))
+
+    def test_visibility_requests_are_not_position_changes(self):
+        self.feed(b"\x1b[2;3H")
+        self.feed(b"\x1b[?25l")
+        self.assertEqual(self.observation.cursor_position(), (1, 2))
+        self.feed(b"\x1b[?25h")
+        self.assertEqual(self.observation.cursor_position(), (1, 2))
+
+    def test_shape_request_alone_is_not_a_position(self):
+        self.feed(b"\x1b[4;7H\x1b[2 q\x1b[5 q")
+        self.assertEqual(self.observation.cursor_position(), (3, 6))
+        self.assertEqual(self.observation.snapshot()[3].strip(), "")
+
+    def test_reverse_rendition_is_distinguished(self):
+        self.feed(b"\x1b[7mR\x1b[0mN")
+        reversed_cell, ordinary = self.observation.styled_snapshot()[0][:2]
+        self.assertEqual(reversed_cell.text, "R")
+        self.assertTrue(reversed_cell.reverse)
+        self.assertEqual(ordinary.text, "N")
+        self.assertFalse(ordinary.reverse)
+
     def test_styled_indexed_colors_and_reverse(self):
         self.feed(
             b"\x1b[38;5;123;48;5;45;7mX"
@@ -954,12 +989,26 @@ class DesktopObservationTests(unittest.TestCase):
 
         self.assertEqual(len(names), len(set(names)))
 
+        self.assertEqual(len(names), 64)
+
         self.assertEqual(
-            len([
-                name for name in names
-                if "-chooser-" in name
-            ]),
-            7,
+            sorted(name for name in names if "-chooser-" in name),
+            [
+                "42-chooser-keyboard",
+                "43-chooser-mouse-navigation",
+                "44-chooser-unicode-save-as",
+                "45-chooser-invalid-navigation",
+                "46-chooser-reject-link",
+                "47-chooser-resize-and-cancel",
+                "48-chooser-desktop-home",
+                "54-chooser-nested-initial-directory",
+                "59-chooser-timed-activation",
+            ],
+        )
+
+        self.assertEqual(
+            sorted(name[:2] for name in names),
+            ["%02d" % number for number in range(1, 65)],
         )
 
         self.assertIn("42-chooser-keyboard", names)

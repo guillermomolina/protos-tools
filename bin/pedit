@@ -15,8 +15,34 @@
 # WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 # the specific language governing rights and limitations under the License.
 
+# Authority policy: the Protos host receives exactly these grants, all
+# before Main: cooperative interruption, the ncursesw and libc libraries,
+# reinforced Filesystem authority confined to one physical root (the
+# initial file's parent, or the current directory without a file) with
+# ordinary access assurance, Entropy for safe publication and the
+# independent monotonic Timing used for chooser double-click activation.
+# The same physical root is passed after Main as --location-root, which is
+# display metadata only and grants nothing. Clipboard access is requested
+# only when WAYLAND_DISPLAY names a compositor socket.
+
+# Runs "$@" and stores its exact standard output, minus the one newline
+# the utility emits, in the variable named by $1. A sentinel keeps
+# trailing newlines that belong to the value; failure status propagates.
+capture() {
+    local -n target="$1"
+    local output
+    shift
+    output="$("$@" && printf x)" || return 1
+    output="${output%x}"
+    target="${output%$'\n'}"
+}
+
+physical() {
+    cd -- "$1" && pwd -P
+}
+
 main() {
-    local repo root socket argument file=""
+    local repo root parent name socket argument file=""
     local operands=0 have_file=0
     local -a arguments=()
     local -a clipboard=()
@@ -26,15 +52,21 @@ main() {
 
     if [[ $# -eq 1 && "$1" == "--help" ]]; then
         printf '%s\n' \
-            'Usage: pedit [--mouse=drag|buttons|none] [--] [file]' \
+            'Usage: pedit [--mouse=drag|buttons|none] [--caret=<preference>] [--] [file]' \
             '' \
-            '  --mouse=drag      Desktop keyboard and mouse dragging (default).' \
-            '  --mouse=buttons   Basic keyboard and mouse buttons.' \
-            '  --mouse=none      Keyboard-only input.' \
-            '  --                End of options.' \
+            '  --mouse=drag          Desktop keyboard and mouse dragging (default).' \
+            '  --mouse=buttons       Basic keyboard and mouse buttons.' \
+            '  --mouse=none          Keyboard-only input.' \
+            '  --caret=barUnderline  Steady bar caret, best-effort underline (default).' \
+            '  --caret=bar           Steady bar caret.' \
+            '  --caret=blinkingBar   Blinking bar caret.' \
+            '  --                    End of options.' \
             '' \
             'Escape opens the menu. F6 switches documents when available.' \
-            'The file parent, or current directory without a file, is the filesystem root.'
+            'Insert toggles Overwrite, shown with a block caret.' \
+            'The file parent, or current directory without a file, is the filesystem root.' \
+            'Its physical path is shown by the file chooser; it grants nothing else.' \
+            'Timing is granted for 400 ms double-click activation in the chooser.'
         return 0
     fi
 
@@ -45,7 +77,7 @@ main() {
                     operands=1
                     continue
                     ;;
-                --mouse=*)
+                --mouse=*|--caret=barUnderline|--caret=bar|--caret=blinkingBar)
                     input+=("$argument")
                     continue
                     ;;
@@ -68,10 +100,12 @@ main() {
     done
 
     if [[ "$have_file" -eq 0 ]]; then
-        root="$(pwd -P)" || return 1
+        capture root pwd -P || return 1
     else
-        root="$(cd -- "$(dirname -- "$file")" && pwd -P)" || return 1
-        arguments=(-- "$(basename -- "$file")")
+        capture parent dirname -- "$file" || return 1
+        capture root physical "$parent" || return 1
+        capture name basename -- "$file" || return 1
+        arguments=(-- "$name")
     fi
 
     if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
@@ -97,7 +131,9 @@ main() {
         --filesystem-mode=reinforced \
         --assure-filesystem-ordinary-access-profile \
         --allow-entropy \
+        --allow-timing \
         Main \
+        "--location-root=$root" \
         "${clipboard[@]}" \
         "${input[@]}" \
         "${arguments[@]}"

@@ -66,7 +66,7 @@ Options:
 A focal run exits 0 only when at least one scenario is selected and every
 selected scenario passes. An empty selection fails clearly. `SKIPPED`
 scenarios do not fail a focal run; selected `NOT RUN` and `FAIL` scenarios
-do. A full run requires all 48 scenarios to pass, including Wayland;
+do. A full run requires all 63 scenarios to pass, including Wayland;
 missing compositor configuration is `NOT RUN`. Failures accumulate and the
 remaining selected scenarios still run.
 
@@ -83,7 +83,7 @@ remaining selected scenarios still run.
 | 07 | Edit and Save | exact new content |
 | 08 | Save of a new empty file | empty file created |
 | 09 | Save As | new file, source unchanged |
-| 10 | Save As onto an existing file | destination kept, "Not saved" |
+| 10 | Save As onto an existing file | destination kept, "Not saved" in the retained chooser, Escape cancels |
 | 11 | Exact bytes | BOMs, Unicode, CR/LF/CRLF, tabs, no final newline |
 | 12 | External modification before Save | conflict dialog, external content kept |
 | 13 | Dirty Quit, Cancel | Editor keeps running |
@@ -122,6 +122,65 @@ remaining selected scenarios still run.
 | 46 | Symbolic link | Provider-side rejection |
 | 47 | Resize and cancellation | Retained chooser and hidden-input refusal |
 | 48 | Desktop Home | Keyboard selection without mouse events |
+| 49 | Managed caret and Overwrite | per-transition evidence for initial Insert, Overwrite and restored Insert: libvterm cursor cell and windowed steady-bar/steady-block requests (native profile), or reversed lead cell with withdrawal and no visibility request (degraded profile); exact bytes |
+| 50 | Alternative caret preferences | each preference's windowed request (steady bar 6, blinking bar 5), steady block 2 for Overwrite, then the preference again; `NOT RUN` without native shapes, where the distinction is not physically demonstrable |
+| 51 | Unicode selection and Overwrite | Overwrite replaces a whole combining grapheme; a mark selection takes precedence |
+| 52 | Rich Find, Replace and Go to line | document caret, Find field caret, cursor suppression under a menu and restored document caret; real rich prompts, exact edits and bytes |
+| 53 | Search history recall and cancellation | Down/Enter recalls the committed query without accepting; Escape cancels |
+| 54 | Nested initial chooser directory | Open starts in the document directory with an empty Name; Save As adds the exact basename |
+| 55 | Launcher absolute location | `bin/pedit` shows its exact physical root (wide geometry, no truncation accepted); a trailing-LF directory name survives |
+| 56 | Save As collision retains dialog | exclusive collision keeps the chooser, Name and diagnostic; destination untouched |
+| 57 | Corrected Save As retry | explicit corrected retry publishes once; source and occupied destination untouched |
+| 58 | Quit Save As collision | Quit continues after a corrected retry; cancellation publishes nothing |
+| 59 | Timed chooser activation | with `--allow-timing` the first click's committed frame chooses without navigating and the second click navigates; without Timing both clicks only select |
+| 60 | Disabled mnemonic appearance | exact menu entries (Copy never matches System Copy): disabled Copy keeps an attenuated, distinguishable `c` accent in normal and selected states; enabled Toggle mark keeps its `m` accent; disabled mnemonic does not activate |
+| 61 | Resize-grip captured feedback | the captured grip differs from its idle rendition until release |
+| 62 | Managed terminal restoration | Quit and SIGINT restore termios; a hide during execution and a normal-visibility request after the actual termination action, with no unrestored later hide |
+| 63 | Direct location metadata | `Main --location-root=…` shows the exact absolute location, joined with portable navigation and Up |
+| 64 | Replace All dialog | one dialog with Find and Replace with fields and real buttons; Cancel leaves the document unchanged; Tab reaches Replace All, whose Enter replaces every match; one Undo restores the saved text and one Redo reapplies it; exact bytes |
+
+Chooser Location witnesses follow the rich FileChooser contract. Without
+location metadata, scenarios require the exact relative directory (`.` for
+the root) followed by `(absolute unavailable)`; `/` is never accepted as a
+root. With metadata (scenarios 55 and 63) they require the exact absolute
+location in geometry wide enough to show it completely.
+
+`Harness.host(timing=True)` adds the independent host `--allow-timing`
+grant. Direct `Main` scenarios otherwise run without Timing and without
+location metadata, exactly as before. Scenario 55 runs the actual
+`bin/pedit` launcher with `PROTOS` set to the supplied Native launcher.
+
+Cursor evidence is kept in separate kinds, never substituted for one
+another:
+
+- **Logical descriptor:** covered by the Protos tests (`screen.cursor`).
+- **Observed cell:** the libvterm cursor position
+  (`TerminalObservation.cursor_position`) and, without native shapes, the
+  reversed lead cell from the existing styled-cell observation.
+- **Requested visibility and shape:** the terminal type's `civis`/`cnorm`
+  and DECSCUSR bytes, taken only from the window between a step's own input
+  boundary and the completed frame that shows the expected text, so an
+  unrelated earlier or later request cannot satisfy it. They show what the
+  Screen requested, never what a terminal drew.
+- **Terminal restoration:** termios equality and exit status; managed cursor
+  visibility must be requested after the recorded actual termination-causing
+  action (Quit activation, final Discard confirmation or SIGINT), not merely
+  during an earlier frame. A managed hide request must precede termination,
+  and no later hide may remain unrestored.
+- **Actual visual rendering** in a real terminal such as Konsole is a
+  separate manual acceptance; libvterm does not observe it.
+
+The profile is chosen from the terminal type: the extended `Ss` capability
+selects the native shape profile, otherwise the reverse-cell degradation
+profile. Missing `civis`/`cnorm` or Insert key capabilities make the
+affected scenarios `NOT RUN`, never `PASS`. Optional native underline is not
+required.
+
+Real-terminal double-click latency is deferred performance work. Scenario
+59 uses the approved 400 ms interval unchanged and real host timing; it
+injects no samples. A pair not activated in time is a failure, never a
+pass. The exact 400/401 ms boundary is covered deterministically by
+`tests/PresentationTest.protos`.
 
 ## Evidence and logs
 
@@ -294,6 +353,14 @@ Successful historical replay is observer evidence only: it does not rerun
 application actions, filesystem effects, exit status or terminal restoration,
 and cannot turn a failed live scenario into PASS.
 
+## TOOL022 status
+
+Scenarios 49–63, the changed expectation of scenario 10 (a recoverable
+collision now keeps the Save As dialog) and the rich chooser Location
+witnesses of every chooser scenario have not yet been executed. Their
+results must be recorded here after Native validation. Scenarios 29 and 30
+remain PERF081 obligations and are unchanged.
+
 ## What this harness does not prove
 
 - libvterm observes the Editor's known output; this harness does not certify complete
@@ -305,6 +372,8 @@ and cannot turn a failed live scenario into PASS.
   receipts. This harness cannot inject a provider race.
 - Restoration after forced termination (SIGKILL) is not promised and not
   tested.
+- Physical cursor shape, blinking and underline rendering are not observed;
+  only the cursor cell and emitted requests are.
 
 ## Historical release validation — 0.1.0
 

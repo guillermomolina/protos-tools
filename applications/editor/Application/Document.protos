@@ -16,7 +16,8 @@
 
 //! Application state of one edited document that the Editor model does not
 //! own: its association, its exact publication baseline, the saved text that
-//! defines dirtiness, the mark, search and the last operation's report.
+//! defines dirtiness, the mark, search, the committed search history and the
+//! last operation's report.
 //! The internal clipboard and unresolved publication cleanup diagnostics
 //! belong to shared application state. Text, selection, Unicode and history
 //! stay in the model.
@@ -49,6 +50,8 @@ create: (editor, path, original, saved) => {
         saved: saved
         mark: false
         lastQuery: null
+        searches: Array()
+        searchOctets: 0
         status: "Ready"
         diagnostic: null
         conflict: false
@@ -178,21 +181,57 @@ selectedText: (editor) => {
     slice(editor.text(), span.start, span.end)
 }
 
-/// Whether replacing the selection of `editor` with `inserted` keeps the
-/// text within the UTF-8 limit. A scalar is at most four octets, so a small
-/// enough result is admitted without encoding; otherwise the exact octets of
-/// the text, the replaced interval and the insertion are counted.
-admits: (editor, inserted) => {
+/// Whether replacing the scalar interval [start, end) of `editor` with
+/// `inserted` keeps the text within the UTF-8 limit. A scalar is at most
+/// four octets, so a small enough result is admitted without encoding;
+/// otherwise the exact octets of the text, the replaced interval and the
+/// insertion are counted. Nothing is changed.
+admitsRange: (editor, start, end, inserted) => {
     text: editor.text()
-    span: range(editor)
-    scalars: (text.size() - (span.end - span.start)) + inserted.size()
+    scalars: (text.size() - (end - start)) + inserted.size()
     answer: (scalars * 4) <= limit
     if(!answer) {
-        removed: encode(slice(text, span.start, span.end)).size()
-        octets: (encode(text).size() - removed) + encode(inserted).size()
+        removed: encode(slice(text, start, end)).size()
+        octets: (encode(text).size() - removed) +
+            encode(inserted).size()
         answer = octets <= limit
     }
     answer
+}
+
+/// Whether replacing the selection of `editor` with `inserted` keeps the
+/// text within the UTF-8 limit.
+admits: (editor, inserted) => {
+    span: range(editor)
+    admitsRange(editor, span.start, span.end, inserted)
+}
+
+// ---- Committed search history ------------------------------------------
+
+/// The bounds of the committed search history: entries and UTF-8 octets.
+historyEntries: 128
+historyOctets: 4194304
+
+/// Records an explicitly confirmed, nonempty search `query` in the
+/// session's own history. The oldest entries are dropped until both bounds
+/// hold; a query that alone exceeds the octet bound is not recorded.
+/// The history is never persisted nor shared with another session.
+remember: (session, query) => {
+    if(query.size() > 0) {
+        size: encode(query).size()
+        if(size <= historyOctets) {
+            entries: Arrays.append(session.searches, query)
+            octets: session.searchOctets + size
+            while((entries.size() > historyEntries) ||
+                  (octets > historyOctets)) {
+                octets = octets - encode(entries[0]).size()
+                entries = Arrays.removeAt(entries, 0)
+            }
+            session.searches = entries
+            session.searchOctets = octets
+        }
+    }
+    session
 }
 
 /// Records the visible outcome of the last operation.
