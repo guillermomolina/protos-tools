@@ -358,6 +358,17 @@ tests: Array(
         Assertions.require(empty.outcome == "noMatch")
         Assertions.require(session.editor.text() == "ab ab ab ab")
     }),
+    Test("Undo of Replace All restores the selection held before it", () => {
+        session: opened("ab cd ab")
+        session.editor.select(4, 4)
+        result: Commands.replaceAll(session.editor, "ab", "X")
+        Assertions.require(result.count == 2)
+        Assertions.require(session.editor.text() == "X cd X")
+        Assertions.require(session.editor.undo())
+        Assertions.require(session.editor.text() == "ab cd ab")
+        Assertions.require(selection(session).anchor == 4)
+        Assertions.require(selection(session).caret == 4)
+    }),
     Test("Go to line counts CRLF once and accepts the final empty line", () => {
         session: opened("a\r\nb\rc\n")
         Assertions.require(Commands.gotoLine(session.editor, "2") === null)

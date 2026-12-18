@@ -476,7 +476,10 @@ answer: (screen, app, ui, prompt, all: false) => {
 
             if(action == "replace") {
                 if(all) {
-                    result: Commands.replaceAll(session.editor, text, substitute)
+                    within: null
+                    if(prompt.scope.checked()) { within = prompt.within }
+                    result: Commands.replaceAll(session.editor, text,
+                        substitute, within: within)
                     replaced(session, result.outcome, result.count)
                 } else {
                     if(Commands.find(session.editor, text)) {

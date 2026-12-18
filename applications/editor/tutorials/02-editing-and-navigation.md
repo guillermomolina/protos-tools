@@ -110,6 +110,11 @@ Tab and Shift+Tab move between fields and buttons. A value with
 a line break, or larger than 1 MiB, is refused when you confirm it and stays
 in the field so you can correct it.
 
+The Replace dialog has an **In selection** check box. It is enabled only
+when text was selected before opening the dialog; when checked, Replace All
+changes only the matches entirely inside that selection. Undo restores the
+whole replacement and the previous selection in one step.
+
 Find and Replace remember the searches you confirmed in this document
 (at most 128, 4 MiB in total; never saved and not shared with other
 documents). In the field press **Down** to open the history, choose an

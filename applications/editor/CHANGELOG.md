@@ -2,6 +2,53 @@
 
 All notable changes to the ProtosEdit are recorded here.
 
+## 0.4.0 - 2026-12-18
+
+Rich terminal editing and dialog adoption (TOOL022, partial delivery).
+
+### Added
+
+- Single Replace dialog with Find and Replace with fields and real
+  Replace, Replace All and Cancel buttons.
+- Single Replace with wrap-around search; Replace All over the whole
+  document as one edit transaction, honouring grapheme boundaries and
+  checking the 1 MiB limit before any change.
+- In selection check box, enabled only when text is selected, that
+  scopes Replace All to the selection and keeps it selected afterwards.
+- Native PTY scenarios 52-64, including rich prompts, search history,
+  FileChooser location and timing, and the Replace All dialog.
+
+### Changed
+
+- Adopted LIB035: overlays designate their default and Cancel Buttons for
+  Enter and Escape; Escape first closes an open history popup.
+- Prompt refusals and footer diagnostics use the library error severity;
+  the footer is split into an uncoloured details part and a message part,
+  replacing the former `! ` prefix.
+- FileChooser Location shows `~` and the end of an overflowing path.
+- Undo of Replace All restores the selection held before it.
+- Shorter save messages and updated tutorials and acceptance guide.
+
+### Validation
+
+- Native Protos 0.4.301-SNAPSHOT+ffe90a2d11a0.
+- 288/288 focal application tests; 66/66 observer cases.
+- 60/64 full Native PTY scenarios in the final make check-all run.
+- Maintainer manual acceptance of Replace, Replace All, Undo/Redo,
+  history and Escape, diagnostics, FileChooser, double click,
+  Insert/Overwrite, resize and terminal restoration.
+
+### Known limitations
+
+- Shift+Up/Down selection is pending LIB036 (#1555); TOOL022 stays open.
+- PERF081: scenarios 29 and 30 time out before initial readiness with
+  single-line 1 MiB documents; manual acceptance confirms the behavior.
+- Scenario 59 fails only because Native input-to-frame latency exceeds
+  the 400 ms double-click window; manual acceptance confirms double click.
+- Scenario 26 was not run: no Wayland test compositor was supplied.
+- Full make check-all did not pass because of those timing failures. The
+  owner approved functional delivery despite them.
+
 ## 0.3.0 - 2026-12-16
 
 Reusable terminal widget adoption (TOOL021).

@@ -6,7 +6,7 @@ demonstrate and use Protos as a general-purpose application development
 platform, by building ordinary, independently developed applications on top of
 the public Protos language and Standard Library.
 
-> **Status:** ProtosEdit 0.3.0 — reusable terminal widgets and file selection.
+> **Status:** ProtosEdit 0.4.0 — rich dialogs, Replace All and LIB035 adoption.
 > Adoption of I216 (managed caret, Insert/Overwrite, rich prompts, chooser
 > locations and recoverable Save As) is in development under TOOL022 and
 > is not yet validated or released.
@@ -24,7 +24,7 @@ the public Protos language and Standard Library.
 
 | Application | Description | Status |
 | --- | --- | --- |
-| ProtosEdit | Multi-document terminal source and text editor | 0.3.0 — reusable widgets; 46/48 Native PTY; known runtime limitation |
+| ProtosEdit | Multi-document terminal source and text editor | 0.4.0 — rich dialogs and Replace All; 60/64 Native PTY; known limitations |
 | File Manager | Dual-pane terminal file manager inspired by Midnight Commander | Proposed |
 | Viewer | Standalone text and binary file viewer | Proposed |
 

@@ -2,7 +2,7 @@
 
 A standalone terminal text and source editor written entirely in Protos.
 
-> **Status:** ProtosEdit 0.3.0 — reusable terminal widgets and file selection.
+> **Status:** ProtosEdit 0.4.0 — rich dialogs, Replace All and LIB035 adoption.
 
 > **Known runtime limitation:** Native 0.4.297-SNAPSHOT still fails initial desktop readiness for the single-line 1 MiB fixtures in PTY scenarios 29 and 30. A timeout can require termination without terminal restoration. [PERF081](https://github.com/guillermomolina/protos/issues/1531) tracks the upstream correction. Full Native PTY acceptance: 46/48, with no skipped scenarios. The owner approved independent functional publication; `make check-all` did not pass.
 
@@ -283,8 +283,9 @@ followed by `(absolute unavailable)`, for example `. (absolute
 unavailable)` or `examples (absolute unavailable)`. The Editor never
 presents `/` or any other invented absolute path for the root. With
 `--location-root` (always supplied by `bin/pedit`) Location shows the
-caller-supplied absolute path of the current directory verbatim, fitted to
-the available width. When a directory name cannot be shown honestly as a
+caller-supplied absolute path of the current directory verbatim. When it
+does not fit, Location shows `~` followed by the longest fitting end of the
+path, so the current directory name stays visible. When a directory name cannot be shown honestly as a
 Linux path, or the result would exceed 1 MiB, the absolute location is
 reported as unavailable rather than truncated or fabricated. Location is presentation only: opening,
 listing and publishing always use the granted portable path.
@@ -374,7 +375,10 @@ cooperative interruption, never Quit or implicit Save.
 
 The active caption has a distinct modern rendition; the
 `* ` prefix identifies only a dirty document. The footer describes the active document (`Clean`, `New`, `Saved`
-or `MODIFIED`), mark and latest operation. Dirty means exact text inequality
+or `MODIFIED`) and its mark on the left, and the latest message on the
+right. A diagnostic message, such as a refused save or a pending cleanup
+failure, is shown in the error color (with an `Error: ` prefix under the
+plain appearance); the left part is never colored. Dirty means exact text inequality
 with the saved text, so Undo back to the baseline clears the dirty marker.
 Each editor also shows its line and column when they fit.
 

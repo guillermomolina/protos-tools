@@ -216,7 +216,9 @@ spliced: (text, query, replacement, bounds, first, last) => {
 /// whole document, or only those entirely inside `within`, in document
 /// order, using the boundary rules of find.
 /// The span from the first match start to the last match end is replaced
-/// by one replaceSelection call, so the change is one edit. The size limit
+/// by one replaceRange call, so the change is one edit and Undo restores
+/// the selection held before the command. With `within`, the interval,
+/// adjusted to its new size, is selected afterwards. The size limit
 /// is checked before any change. Answers { outcome; count } where outcome
 /// is "replaced", "noMatch" or "tooLarge"; only "replaced" changes text.
 replaceAll: (editor, query, replacement, within: null) => {
@@ -238,8 +240,11 @@ replaceAll: (editor, query, replacement, within: null) => {
     if(count > 0) {
         if(admitsAll(text, query, replacement, count)) {
             inserted: spliced(text, query, replacement, bounds, first, last)
-            editor.select(first, last)
-            editor.replaceSelection(inserted)
+            editor.replaceRange(first, last, inserted)
+            if(within !== null) {
+                grown: inserted.size() - (last - first)
+                editor.select(span.start, span.end + grown)
+            }
             outcome = "replaced"
         } else {
             outcome = "tooLarge"

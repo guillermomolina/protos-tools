@@ -128,7 +128,7 @@ remaining selected scenarios still run.
 | 52 | Rich Find, Replace and Go to line | document caret, Find field caret, cursor suppression under a menu and restored document caret; real rich prompts, exact edits and bytes |
 | 53 | Search history recall and cancellation | Down/Enter recalls the committed query without accepting; Escape cancels |
 | 54 | Nested initial chooser directory | Open starts in the document directory with an empty Name; Save As adds the exact basename |
-| 55 | Launcher absolute location | `bin/pedit` shows its exact physical root (wide geometry, no truncation accepted); a trailing-LF directory name survives |
+| 55 | Launcher absolute location | `bin/pedit` shows its exact physical root, or `~` and an exact suffix of at least 20 characters when it overflows; a trailing-LF directory name survives |
 | 56 | Save As collision retains dialog | exclusive collision keeps the chooser, Name and diagnostic; destination untouched |
 | 57 | Corrected Save As retry | explicit corrected retry publishes once; source and occupied destination untouched |
 | 58 | Quit Save As collision | Quit continues after a corrected retry; cancellation publishes nothing |

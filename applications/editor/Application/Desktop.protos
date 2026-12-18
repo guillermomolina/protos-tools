@@ -43,6 +43,7 @@ MenuItem: UI.MenuItem
 Separator: UI.Separator
 FileChooser: UI.FileChooser
 TextBox: UI.TextBox
+CheckBox: UI.CheckBox
 EditorView: Models.EditorView
 
 // ---- Application captions ----------------------------------------------
@@ -122,8 +123,10 @@ titleText: (session, serial) => {
     name
 }
 
-/// A passive status line, with no information conveyed only by color.
-statusText: (app) => {
+/// The passive status line as its details and message parts. The
+/// message carries "error" severity while a diagnostic or a publication
+/// cleanup failure is pending, otherwise null.
+statusParts: (app) => {
     session: app.session
     message: app.status
     details: ""
@@ -137,16 +140,18 @@ statusText: (app) => {
             details = details + " | Mark off"
         }
         details = details + " | "
-        if(session.diagnostic !== null) {
-            message = "! " + message
-        }
+    }
+    severity: null
+    if((session !== null) && (session.diagnostic !== null)) {
+        severity = "error"
     }
     pending: app.shared.cleanups.size()
     if(pending > 0) {
-        message = "! " + Document.decimal(pending) +
+        message = Document.decimal(pending) +
             " publication cleanup failure(s) pending | " + message
+        severity = "error"
     }
-    details + message
+    { details: details; message: message; severity: severity }.freeze()
 }
 
 // ---- Deferred requests --------------------------------------------------
@@ -413,10 +418,17 @@ sync: (screen, ui, app) => {
 
     refreshMenu(ui, app)
 
-    status: statusText(app)
-    if(status != ui.rawStatus) {
-        ui.status.setText(caption(screen, status))
-        ui.rawStatus = status
+    parts: statusParts(app)
+    if(parts.details != ui.rawDetails) {
+        ui.statusDetails.setText(caption(screen, parts.details))
+        ui.rawDetails = parts.details
+    }
+    if(parts.message != ui.rawMessage) {
+        ui.statusMessage.setText(caption(screen, parts.message))
+        ui.rawMessage = parts.message
+    }
+    if(parts.severity != ui.statusMessage.severity()) {
+        ui.statusMessage.setSeverity(parts.severity)
     }
 
     null
@@ -431,8 +443,11 @@ create: (screen, app) => {
     ui: {
         desktop: null
         menu: null
-        status: Label("")
-        rawStatus: ""
+        status: null
+        statusDetails: Label("")
+        statusMessage: Label("")
+        rawDetails: ""
+        rawMessage: ""
         entries: Array()
         items: Array()
         pending: null
@@ -442,6 +457,8 @@ create: (screen, app) => {
         layout: "horizontal"
     }
 
+    ui.status = Row(Array(ui.statusDetails, ui.statusMessage),
+        spacing: "none", weights: Array(0, 1))
     ui.menu = menuBar(ui, app)
     ui.desktop = Terminal.desktopOn(screen,
         menuBar: ui.menu,
@@ -611,7 +628,9 @@ inputProblem: (text) => {
 /// selection and editing history never belong to any document. `history`
 /// is null or the caller-owned committed history, snapshotted by the field.
 /// `confirm` captions the default action, which Enter in a field also
-/// requests; Escape and the Cancel button cancel. With `replacement`, a
+/// requests as the overlay's designated default Button; Escape activates
+/// the designated Cancel Button, after the field closes any open history
+/// popup. A refusal is shown with error severity. With `replacement`, a
 /// second "Replace with" field and a "Replace All" button are added; that
 /// button requests "answerAll". Buttons only record the exact record.
 /// `label` is null or the first field's caption, otherwise the title.
@@ -627,18 +646,32 @@ prompt: (ui, session, title, action, confirm: "OK", initial: "",
         history: history)
     field.select(start.size(), start.size())
     second: null
-    if(replacement) { second = TextBox("Replace with", editing: true) }
+    scope: null
+    within: null
+    if(replacement) {
+        second = TextBox("Replace with", editing: true)
+        chosen: session.editor.selection()
+        if(chosen.anchor < chosen.caret) {
+            within = { start: chosen.anchor; end: chosen.caret }.freeze()
+        }
+        if(chosen.caret < chosen.anchor) {
+            within = { start: chosen.caret; end: chosen.anchor }.freeze()
+        }
+        scope = CheckBox("In selection", enabled: within !== null)
+    }
     hint: Label("")
 
     record: null
     requested: (kind) => () => request(ui, kind, session, data: record)
 
-    buttons: Array(Button(confirm, requested("answer")))
+    confirmButton: Button(confirm, requested("answer"))
+    cancelButton: Button("Cancel", requested("cancel"))
+    buttons: Array(confirmButton)
     if(replacement) {
         buttons = Arrays.append(buttons,
             Button("Replace All", requested("answerAll")))
     }
-    buttons = Arrays.append(buttons, Button("Cancel", requested("cancel")))
+    buttons = Arrays.append(buttons, cancelButton)
 
     record = {
         session: session
@@ -646,11 +679,16 @@ prompt: (ui, session, title, action, confirm: "OK", initial: "",
         data: data
         field: field
         replacement: second
+        scope: scope
+        within: within
         hint: hint
     }.freeze()
 
     children: Array(field)
-    if(second !== null) { children = Arrays.append(children, second) }
+    if(second !== null) {
+        children = Arrays.append(children, second)
+        children = Arrays.append(children, scope)
+    }
     if((history !== null) && (history.size() > 0)) {
         children = Arrays.append(children, Label("Down opens search history"))
     }
@@ -658,9 +696,9 @@ prompt: (ui, session, title, action, confirm: "OK", initial: "",
     children = Arrays.append(children, Row(buttons))
 
     ui.desktop.setOverlay(Column(children),
-        accept: requested("answer"),
-        cancel: requested("cancel"),
-        title: title)
+        title: title,
+        defaultButton: confirmButton,
+        cancelButton: cancelButton)
 
     ui.modal = record
     record
@@ -670,6 +708,7 @@ prompt: (ui, session, title, action, confirm: "OK", initial: "",
 /// overlay, the field and its exact text for correction.
 refusePrompt: (screen, record, problem) => {
     record.hint.setText(caption(screen, problem))
+    record.hint.setSeverity("error")
     null
 }
 

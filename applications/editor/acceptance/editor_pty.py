@@ -4205,10 +4205,13 @@ def scenarios(h):
                 return False
             if shown == root.rstrip(" "):
                 return True
+            # An overflowing location shows the tilde and the longest
+            # fitting suffix, so the end of the actual location stays
+            # visible.
             return (
-                shown.endswith("~")
-                and len(shown[:-1]) >= 20
-                and root.startswith(shown[:-1])
+                shown.startswith("~")
+                and len(shown[1:]) >= 20
+                and root.rstrip(" ").endswith(shown[1:])
             )
 
         result = h.interactive(
@@ -4219,7 +4222,7 @@ def scenarios(h):
                 command("open"),
                 desktop_expect(
                     absolute_location_visible,
-                    "launcher absolute Location or its exact truncated prefix",
+                    "launcher absolute Location or its exact truncated suffix",
                 ),
                 keys("escape"),
                 expect("Cancelled"),

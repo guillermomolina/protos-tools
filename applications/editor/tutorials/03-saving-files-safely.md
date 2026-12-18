@@ -114,7 +114,7 @@ no automatic rollback or retry occurs.
 ## Cleanup failures
 
 If a staging entry could not be removed, the message line shows
-`! N publication cleanup failure(s) pending`. The Editor never deletes the
+`N publication cleanup failure(s) pending` as an error message. The Editor never deletes the
 entry itself and keeps every such failure, even after later successful saves
 or another document. When you quit, or press Ctrl+C, each one is printed on
 standard error with whether its file was published and where the staging

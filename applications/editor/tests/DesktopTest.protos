@@ -1062,8 +1062,10 @@ tests: Array(
 
         Assertions.require(app.session === null)
         Assertions.require(app.shared.cleanups[0] === notice)
-        Assertions.require(ui.status.text() ==
-            "! 1 publication cleanup failure(s) pending | No documents")
+        Assertions.require(ui.statusDetails.text() == "")
+        Assertions.require(ui.statusMessage.text() ==
+            "1 publication cleanup failure(s) pending | No documents")
+        Assertions.require(ui.statusMessage.severity() == "error")
     }),
 
     Test("TOOL020 unsupported caption projection never changes the path", () => {

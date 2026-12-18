@@ -326,7 +326,9 @@ tests: Array(
         frame(screen, app, ui)
 
         Assertions.require(ui.desktop.active().title() == "* a.txt")
-        Assertions.require(ui.status.text() == "MODIFIED | MARK ON | Mark set")
+        Assertions.require(ui.statusDetails.text() == "MODIFIED | MARK ON | ")
+        Assertions.require(ui.statusMessage.text() == "Mark set")
+        Assertions.require(ui.statusMessage.severity() === null)
     }),
 
     Test("Quit collects every dirty decision before writing", () => {
@@ -1817,6 +1819,41 @@ tests: Array(
         Assertions.require(ui.modal === null)
         Assertions.require(session.editor.text() == "X X")
         Assertions.require(session.status == "Replaced 2 matches")
+    }),
+
+    Test("In selection is disabled without a selection and scopes Replace All", () => {
+        screen: Support.screen(32, 100)
+        session: opened("a.txt", "ab ab ab ab")
+        app: Support.app(session)
+        ui: Desktop.create(screen, app)
+
+        command(screen, app, ui, "replace")
+        frame(screen, app, ui)
+        Assertions.require(Support.cellOf(screen, "In selection") !== null)
+        Assertions.require(!ui.modal.scope.enabled())
+        Assertions.require(ui.modal.within === null)
+        Application.dispatch(screen, app, ui, Support.key("escape"))
+        Assertions.require(ui.modal === null)
+
+        session.editor.select(9, 2)
+        command(screen, app, ui, "replace")
+        modal: ui.modal
+        Assertions.require(modal.scope.enabled())
+        Assertions.require(!modal.scope.checked())
+        Assertions.require(modal.within.start == 2)
+        Assertions.require(modal.within.end == 9)
+        frame(screen, app, ui)
+        modal.field.setText("ab")
+        modal.replacement.setText("X")
+        modal.scope.setChecked(true)
+        Application.execute(screen, app, ui, {
+            kind: "answerAll"; session: session; data: modal }.freeze())
+        Assertions.require(session.editor.text() == "ab X X ab")
+        Assertions.require(session.status == "Replaced 2 matches")
+        Assertions.require(session.editor.selection().anchor == 2)
+        Assertions.require(session.editor.selection().caret == 7)
+        Assertions.require(session.editor.undo())
+        Assertions.require(session.editor.text() == "ab ab ab ab")
     }),
 
     Test("Replace All and Cancel buttons respond to the mouse", () => {
